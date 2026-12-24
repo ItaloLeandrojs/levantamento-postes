@@ -63,7 +63,7 @@ export function linhasEtiqueta(p, fuso) {
   if (p.ater) L.push(`${pre}ATER`)
   if (p.estai) L.push(`${pre}ESTAI`)
   if (p.ip) L.push(`${pre}IP`)
-  const ramais = [['mono', 'MONO'], ['bi', 'BIF'], ['tri', 'TRIF']].filter(([k]) => Number(p[`ramal_${k}`]) > 0).map(([k, n]) => `${p[`ramal_${k}`]}x${n}`)
+  const ramais = [['mono', 'MONO'], ['tri', 'TRIF']].filter(([k]) => Number(p[`ramal_${k}`]) > 0).map(([k, n]) => `${p[`ramal_${k}`]}x${n}`)
   if (ramais.length) L.push(`RAMAL ${ramais.join(' ')}`)
   if (limpo(p.obs)) L.push(`OBS: ${limpo(p.obs)}`)
   L.push(coordTexto(utmDe(p, fuso)), limpo(p.num))

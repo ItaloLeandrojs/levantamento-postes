@@ -277,7 +277,7 @@ async function telaFicha(vale, id) {
     <section class="caixa" id="cx-tr">${campo('Trafo', radios('trafoTipo', p.trafoTipo, [['mono', 'Monofásico'], ['tri', 'Trifásico']]))}
       <div class="dois"><div><label for="kva">Potência</label><select id="kva" name="kva">${kvas()}</select></div><div><label for="csi">CSI</label><input id="csi" name="csi" value="${esc(p.csi)}" maxlength="12" autocapitalize="characters"></div></div></section>
     ${campo('Também tem', `<div class="opcoes">${marca('ip', p.ip, 'IP (iluminação pública)')}${marca('ater', p.ater, 'Aterramento')}${marca('estai', p.estai, 'Estai')}</div>`)}
-    ${campo('Ramais de ligação', `<div class="tres">${qtd('ramal_mono', p.ramal_mono, 'Mono')}${qtd('ramal_bi', p.ramal_bi, 'Bi')}${qtd('ramal_tri', p.ramal_tri, 'Tri')}</div>`)}
+    ${campo('Quantos ramais de ligação?', `<div class="dois">${qtd('ramal_mono', p.ramal_mono, 'Monofásicos')}${qtd('ramal_tri', p.ramal_tri, 'Trifásicos')}</div>`)}
     <div class="dois"><div><label for="de">Rede vem do</label><select id="de" name="de">${opt([['', 'Nenhum'], ...outros.map((x) => [x.id, x.num])], p.de)}</select></div>
     <div><label for="vao">Vão na trena (m)</label><input id="vao" name="vao" inputmode="decimal" value="${esc(p.vao)}" maxlength="7"></div></div>
     <p class="dica" id="confere" style="margin-top:8px"></p>
