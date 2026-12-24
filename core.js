@@ -43,6 +43,24 @@ export function mediaGps(leituras) {
 
 export const nivel = (acc) => (acc <= 5 ? 'bom' : acc <= 10 ? 'medio' : 'ruim')
 
+// ---------- Poste onde não dá para encostar ----------
+// anda "dist" metros no rumo verdadeiro (0 = norte, 90 = leste), no elipsoide GRS80
+export function deslocar(lat, lon, dist, rumo) {
+  const r = Math.PI / 180, e2 = 0.00669438002290, w = 1 - e2 * Math.sin(lat * r) ** 2, M = (6378137 * (1 - e2)) / w ** 1.5, N = 6378137 / Math.sqrt(w)
+  return { lat: lat + (dist * Math.cos(rumo * r)) / M / r, lon: lon + (dist * Math.sin(rumo * r)) / (N * Math.cos(lat * r)) / r }
+}
+// A bússola aponta para o norte magnético. Plano ajustado em 5 pontos do Ceará do modelo WMM2025 (serviço do BGS, 24/12/2026),
+// erro menor que 0,1 grau; muda uns 0,1 grau por ano. Fora do Ceará devolve null: melhor não usar do que errar.
+export function declinacao(lat, lon) {
+  if (lat < -8.2 || lat > -2.4 || lon < -41.8 || lon > -36.8) return null
+  return -20.7715 + 0.31718 * (lat + 5) + 0.16577 * (lon + 39.5)
+}
+export function mediaRumo(gs) {
+  if (!gs.length) return null
+  const r = Math.PI / 180
+  return ((Math.atan2(gs.reduce((t, g) => t + Math.sin(g * r), 0), gs.reduce((t, g) => t + Math.cos(g * r), 0)) / r) + 360) % 360
+}
+
 // ---------- Etiqueta ----------
 export const temMT = (p) => p.rede === 'MT' || p.rede === 'MT+BT'
 export const temBT = (p) => p.rede === 'BT' || p.rede === 'MT+BT'
@@ -52,19 +70,33 @@ const sete = (v) => String(Math.round(v)).padStart(7, '0')
 export const coordTexto = (u) => `(${sete(u.e)},${sete(u.n)})`
 const limpo = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
 
+// Situação por item. Estrutura guardada como 'S2N' segue a situação do poste; 'novo:S2N' tem a própria.
+export const lerItem = (s) => { const m = /^(existente|novo|realocar|retirar):(.+)$/.exec(s); return m ? { sit: m[1], cod: m[2] } : { sit: '', cod: s } }
+export const sitDe = (p, item) => p.sit?.[item] || p.situacao || 'existente'
+const temItem = (p) => [p.trafo === 'sim' && 'trafo', temMT(p) && ['cf', 'cs', 'pr'].some((k) => Number(p[k]) > 0) && 'chaves', p.ater && 'ater', p.estai && 'estai'].filter(Boolean)
+// tudo no poste é existente? Decide a camada da seta.
+const soExistente = (p) => [p.situacao || 'existente', ...temItem(p).map((k) => sitDe(p, k)), ...[...(temMT(p) ? p.mt ?? [] : []), ...(temBT(p) ? p.bt ?? [] : [])].map((x) => lerItem(x).sit || p.situacao || 'existente')].every((x) => x === 'existente')
+// junta as estruturas da mesma situação numa linha; primeiro as que seguem o poste
+function linhasEstrutura(p, lista) {
+  const g = new Map([[p.situacao || 'existente', []]])
+  for (const x of lista ?? []) { const i = lerItem(x), k = i.sit || p.situacao || 'existente'; g.set(k, [...(g.get(k) ?? []), i.cod]) }
+  return [...g].filter(([, c]) => c.length).map(([sit, c]) => ({ sit, t: c.join(' ') }))
+}
+
 // completo = lista em texto e tela (leva o material); sem ele = etiqueta do CAD, só com os códigos do padrão
 export function linhasEtiqueta(p, fuso, completo = false) {
   const pre = PREFIXO[p.situacao] ?? '', L = []
-  const mt = temMT(p) ? (p.mt ?? []).join(' ') : '', bt = temBT(p) ? (p.bt ?? []).join(' ') : ''
+  // como nos desenhos: "600/12 N1", depois "S2B", depois "(1)S2B"
+  const est = [...(temMT(p) ? linhasEstrutura(p, p.mt) : []), ...(temBT(p) ? linhasEstrutura(p, p.bt) : [])]
   const poste = limpo(p.poste)
-  const primeira = [poste, mt || bt].filter(Boolean).join(' ')
-  if (primeira) L.push(pre + primeira)
-  if (mt && bt) L.push(pre + bt)
-  if (p.trafo === 'sim') L.push(`${pre}${p.trafoTipo === 'tri' ? 'TT' : p.trafoTipo === 'mono' ? 'TM' : 'TRAFO'}${p.kva ? `${p.kva}KVA` : ''}`)
+  if (poste) { const junto = est[0]?.sit === (p.situacao || 'existente') ? est.shift() : null; L.push(pre + [poste, junto?.t].filter(Boolean).join(' ')) }
+  L.push(...est.map((e) => PREFIXO[e.sit] + e.t))
+  const pi = (k) => PREFIXO[sitDe(p, k)] ?? ''
+  if (p.trafo === 'sim') L.push(`${pi('trafo')}${p.trafoTipo === 'tri' ? 'TT' : p.trafoTipo === 'mono' ? 'TM' : 'TRAFO'}${p.kva ? `${p.kva}KVA` : ''}`)
   if (p.trafo === 'sim' && limpo(p.csi)) L.push(`CSI ${limpo(p.csi).toUpperCase()}`)
-  for (const [campo, nome] of [['cf', 'CF'], ['cs', 'CS'], ['pr', 'PR']]) if (temMT(p) && Number(p[campo]) > 0) L.push(`${pre}${p[campo]}x${nome}`)
-  if (p.ater) L.push(`${pre}${temBT(p) && p.trafo !== 'sim' ? 'ATER-SP' : 'ATER'}`)
-  if (p.estai) L.push(`${pre}ESTAI`)
+  for (const [campo, nome] of [['cf', 'CF'], ['cs', 'CS'], ['pr', 'PR']]) if (temMT(p) && Number(p[campo]) > 0) L.push(`${pi('chaves')}${p[campo]}x${nome}`)
+  if (p.ater) L.push(`${pi('ater')}${temBT(p) && p.trafo !== 'sim' ? 'ATER-SP' : 'ATER'}`)
+  if (p.estai) L.push(`${pi('estai')}ESTAI`)
   const serv = [p.ip && 'IP', Number(p.ramal_mono) > 0 && `${p.ramal_mono}RLM`, Number(p.ramal_tri) > 0 && `${p.ramal_tri}RLT`].filter(Boolean)
   if (serv.length) L.push(serv.join(' '))
   if (p.material && (completo || p.material === 'de fibra')) L.push(`POSTE ${p.material.toUpperCase()}`)
@@ -96,6 +128,86 @@ export function vaos(pontos, fuso) {
     const trena = Number(String(p.vao ?? '').replace(',', '.')) || null
     return { de: por.get(p.de), ate: p, a, b, gps: Math.hypot(a.e - b.e, a.n - b.n), trena }
   })
+}
+
+// De onde a rede vem: o mais perto. Se o último marcado estiver quase tão perto, fica com ele (seguindo em linha).
+export function sugerirOrigem(pontos, novo, fuso) {
+  const u = utmDe(novo, fuso), l = pontos.map((p) => { const a = utmDe(p, fuso); return { p, m: Math.hypot(a.e - u.e, a.n - u.n) } }).sort((a, b) => a.m - b.m)
+  const ult = l.reduce((x, y) => (!x || y.p.criado > x.p.criado ? y : x), null)
+  return ult && ult.m <= l[0].m * 1.3 + 3 ? [ult, ...l.filter((x) => x !== ult)] : l
+}
+
+// ---------- Conferência antes de enviar ----------
+export function pendencias(pontos, fuso, fotos) {
+  const V = new Map(vaos(pontos, fuso).map((v) => [v.ate.id, v])), U = new Map(pontos.map((p) => [p.id, utmDe(p, fuso)]))
+  return pontos.map((p) => {
+    const f = [], v = V.get(p.id), igual = (a) => limpo(a).toUpperCase() === limpo(p.num).toUpperCase()
+    if (pontos.some((x) => x.id !== p.id && igual(x.num))) f.push('número repetido')
+    const colado = pontos.find((x) => x.id !== p.id && x.criado <= p.criado && Math.hypot(U.get(x.id).e - U.get(p.id).e, U.get(x.id).n - U.get(p.id).n) < 3)
+    if (colado) f.push(`está em cima do ${colado.num}`)
+    if (p.acc > 10) f.push(`GPS fraco (±${Math.ceil(p.acc)} m)`)
+    if (!limpo(p.poste)) f.push('tipo do poste')
+    if (!p.rede) f.push('rede (MT ou BT)')
+    if (temMT(p) && !p.mt?.length) f.push('estrutura de MT')
+    if (temBT(p) && !p.bt?.length) f.push('estrutura de BT')
+    if (p.trafo === 'sim' && !p.kva) f.push('potência do trafo')
+    if (v && !v.trena) f.push('vão na trena')
+    if (v?.trena && Math.abs(v.trena - v.gps) > 6) f.push(`vão: ${String(v.trena).replace('.', ',')} m na trena e ${v.gps.toFixed(0)} m no GPS`)
+    if (v) { const r = redeDoVao(v); if (p.rede && r.mt && !limpo(p.caboMT)) f.push('cabo de MT'); if (p.rede && r.bt && !limpo(p.caboBT)) f.push('cabo de BT') }
+    if (!fotos.get(p.id)) f.push('foto')
+    return { id: p.id, num: p.num, falta: f }
+  }).filter((x) => x.falta.length)
+}
+
+// ---------- Tarja da foto ----------
+export const faixaUtm = (lat) => 'CDEFGHJKLMNPQRSTUVWX'[Math.min(19, Math.max(0, Math.floor((lat + 80) / 8)))]
+// foto do poste leva a coordenada medida do poste; foto da obra leva a do celular na hora
+export function textoTarja(lev, foto, p) {
+  const pos = p ?? foto.pos, L = [[p?.num, foto.tipo].filter(Boolean).join(' ')], dois = (n) => String(n).padStart(2, '0')
+  if (foto.quando) { const d = new Date(foto.quando); L.push(`${dois(d.getDate())}/${dois(d.getMonth() + 1)}/${d.getFullYear()} ${dois(d.getHours())}:${dois(d.getMinutes())}`) }
+  if (pos) { const u = latLonParaUtm(pos.lat, pos.lon, lev.fuso ?? undefined); L.push(`${u.fuso}${faixaUtm(pos.lat)} ${Math.round(u.e)} ${Math.round(u.n)}`, `SIRGAS 2000, ±${Math.ceil(pos.acc)} m`) }
+  L.push(limpo(lev.municipio), /^\d[\d./-]{3,}$/.test(limpo(lev.nome)) ? `OS ${limpo(lev.nome)}` : `Obra: ${limpo(lev.nome)}`)
+  return L.filter(Boolean)
+}
+
+// ---------- KML (Google Earth) ----------
+export function gerarKml(lev, pontos) {
+  const x = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), c = (p) => `${p.lon.toFixed(7)},${p.lat.toFixed(7)}`
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${x(lev.nome)}</name>
+<Style id="mt"><LineStyle><color>ff2f3bd2</color><width>3</width></LineStyle></Style><Style id="bt"><LineStyle><color>ff2a8f3f</color><width>3</width></LineStyle></Style>
+${pontos.map((p) => `<Placemark><name>${x(p.num)}</name><description>${x(linhasEtiqueta(p, lev.fuso, true).slice(0, -1).join('\n'))}</description><Point><coordinates>${c(p)}</coordinates></Point></Placemark>`).join('\n')}
+${vaos(pontos, lev.fuso).map((v) => `<Placemark><name>${x(`${v.de.num}-${v.ate.num} ${cabosDoVao(v).join(' ')}`)}</name><styleUrl>#${redeDoVao(v).mt ? 'mt' : 'bt'}</styleUrl><LineString><coordinates>${c(v.de)} ${c(v.ate)}</coordinates></LineString></Placemark>`).join('\n')}
+</Document></kml>`
+}
+
+// ---------- Cópia de segurança (vai dentro do ZIP e volta para o app) ----------
+export const ARQ_COPIA = 'copia-do-app.json'
+export const copiaJson = (lev, pontos, fotos) => JSON.stringify({ app: 'ls-levantamento', versao: 1, lev, pontos, fotos })
+// Confere tudo o que entra: o arquivo pode ter vindo de qualquer lugar. Se já existir no celular, entra como cópia, sem escrever por cima.
+export function lerCopia(texto, existe) {
+  let d; try { d = JSON.parse(texto) } catch { d = null }
+  if (d?.app !== 'ls-levantamento' || !d.lev || !Array.isArray(d.pontos)) throw new Error('Este arquivo não é uma cópia do LS Levantamento.')
+  if (d.versao !== 1) throw new Error('Esta cópia é de uma versão mais nova do app. Atualize o app e tente de novo.')
+  const txt = (v, n) => (typeof v === 'string' || typeof v === 'number' ? String(v).slice(0, n) : ''), um = (v, l, pad) => (l.includes(v) ? v : pad), num = (v) => typeof v === 'number' && Number.isFinite(v)
+  const coord = (o) => o && num(o.lat) && num(o.lon) && Math.abs(o.lat) <= 80 && Math.abs(o.lon) <= 180, SIT = Object.keys(PREFIXO)
+  const validos = d.pontos.filter(coord), conflito = existe(d.lev.id) || validos.some((p) => existe(p.id)), uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/, vistos = new Set()
+  const idDe = (v) => { const r = !conflito && typeof v === 'string' && uuid.test(v) && !vistos.has(v) ? v : crypto.randomUUID(); vistos.add(r); return r }
+  const lev = { id: idDe(d.lev.id), nome: (txt(d.lev.nome, 60) || 'Sem nome') + (conflito ? ' (cópia)' : ''), municipio: txt(d.lev.municipio, 60), criado: num(d.lev.criado) ? d.lev.criado : Date.now(), fuso: Number.isInteger(d.lev.fuso) && d.lev.fuso >= 1 && d.lev.fuso <= 60 ? d.lev.fuso : validos.length ? fusoDe(validos[0].lon) : null }
+  const ids = new Map(validos.map((p) => [p.id, idDe(p.id)])), CAMPOS = { num: 6, poste: 10, material: 20, kva: 6, csi: 12, cf: 3, cs: 3, pr: 3, ramal_mono: 3, ramal_tri: 3, vao: 7, caboMT: 14, caboBT: 14, obs: 200 }
+  const pontos = validos.map((p, i) => {
+    const o = { id: ids.get(p.id), lev: lev.id, criado: num(p.criado) ? p.criado : i, lat: p.lat, lon: p.lon, acc: num(p.acc) && p.acc >= 0 ? p.acc : 99, situacao: um(p.situacao, SIT, 'existente'), de: ids.get(p.de) ?? '' }
+    for (const [k, n] of Object.entries(CAMPOS)) if (p[k] !== undefined) o[k] = txt(p[k], n)
+    if (!o.num) o.num = `P${i + 1}`
+    for (const k of ['leituras', 'medido']) if (num(p[k])) o[k] = p[k]
+    for (const k of ['mt', 'bt']) o[k] = (Array.isArray(p[k]) ? p[k] : []).filter((x) => typeof x === 'string').map((x) => x.slice(0, 32)).slice(0, 30)
+    for (const [k, l] of [['rede', ['BT', 'MT', 'MT+BT']], ['trafo', ['nao', 'sim']], ['trafoTipo', ['mono', 'tri']]]) if (l.includes(p[k])) o[k] = p[k]
+    for (const k of ['ip', 'ater', 'estai']) if (p[k] === true) o[k] = true
+    if (p.sit && typeof p.sit === 'object') o.sit = Object.fromEntries(['trafo', 'chaves', 'ater', 'estai'].filter((k) => SIT.includes(p.sit[k])).map((k) => [k, p.sit[k]]))
+    if (coord(p.desvio) && num(p.desvio.dist) && num(p.desvio.rumo)) o.desvio = { dist: p.desvio.dist, rumo: p.desvio.rumo, lat: p.desvio.lat, lon: p.desvio.lon }
+    return o
+  })
+  const fotos = (Array.isArray(d.fotos) ? d.fotos : []).filter((f) => f && typeof f.arq === 'string').map((f) => ({ arq: f.arq, ponto: f.ponto === `obra:${d.lev.id}` ? `obra:${lev.id}` : ids.get(f.ponto), tipo: txt(f.tipo, 40), ...(num(f.quando) && { quando: f.quando }), ...(coord(f.pos) && { pos: { lat: f.pos.lat, lon: f.pos.lon, acc: num(f.pos.acc) ? f.pos.acc : 99 } }) })).filter((f) => f.ponto)
+  return { lev, pontos, fotos, conflito }
 }
 
 export function listaTexto(lev, pontos) {
@@ -203,10 +315,10 @@ export function gerarDxf(lev, pontos) {
     const oposto = Math.sin((g * Math.PI) / 180) * -(q.meio.x - u.e) + Math.cos((g * Math.PI) / 180) * (q.meio.y - u.n) > 0 ? 180 : 0
     const borda = pst.mt || !pst.dirs.length ? 1.5 : 0.75
     const r = ((g + oposto + 90) * Math.PI) / 180, solta = { e: u.e + Math.cos(r) * borda, n: u.n + Math.sin(r) * borda }
-    if (p.trafo === 'sim') bloco({ novo: 'TI', realocar: 'T2', retirar: 'T3' }[p.situacao] ?? 'TE', 'TRAFO', solta, g + oposto)
+    if (p.trafo === 'sim') bloco({ novo: 'TI', realocar: 'T2', retirar: 'T3' }[sitDe(p, 'trafo')] ?? 'TE', 'TRAFO', solta, g + oposto)
     if (p.ater) bloco('A', 'ATERRAMENTO', p.trafo === 'sim' ? { e: solta.e + Math.cos(r) * 2.2, n: solta.n + Math.sin(r) * 2.2 } : solta, g + oposto)
     const k = 1.2 / Math.hypot(q.meio.x - u.e, q.meio.y - u.n), ponta = { x: u.e + (q.meio.x - u.e) * k, y: u.n + (q.meio.y - u.n) * k }
-    ent('LEADER', p.situacao === 'existente' ? 'DESCRIÇÃOEXISTENTE' : 'DESCRICAOPROJETADA', 'AcDbLeader', '|', 3, 'DISTANCIA', 71, 1, 72, 0, 73, 3, 74, 1, 75, 0, 40, H, 41, TRACO, 76, 3,
+    ent('LEADER', soExistente(p) ? 'DESCRIÇÃOEXISTENTE' : 'DESCRICAOPROJETADA', 'AcDbLeader', '|', 3, 'DISTANCIA', 71, 1, 72, 0, 73, 3, 74, 1, 75, 0, 40, H, 41, TRACO, 76, 3,
       ...[ponta, q.meio, q.fim].flatMap((a) => [10, n3(a.x), 20, n3(a.y), 30, '0.0']), 211, q.fim.x > q.meio.x ? '1.0' : '-1.0', 221, '0.0', 231, '0.0')
     const L = linhasEtiqueta(p, lev.fuso)
     const corpo = L.map((l, j) => (j === L.length - 1 ? `{\\fArial Black|b0|i0|c0|p34;\\C0;${mtexto(l)}}` : l.startsWith('CSI ') ? `{\\fArial Black|b0|i0|c0|p34;\\C1;${mtexto(l.slice(4))}}` : `{\\C${l.startsWith('POSTE ') ? 1 : cor(l)};${mtexto(l)}}`)).join('\\P')
@@ -245,4 +357,24 @@ export function gerarZip(arquivos, agora = new Date()) {
     pos += 30 + nm.length + T; tamCentral += 46 + nm.length
   }
   return [...partes, ...central, cab(22, [[4, 0x06054b50], [2, 0], [2, 0], [2, arquivos.length], [2, arquivos.length], [4, tamCentral], [4, pos], [2, 0]])]
+}
+
+// lê um ZIP (o do app não tem compressão; se alguém refez o arquivo, abre também o comprimido). Devolve nome -> função que dá os bytes.
+export async function lerZip(b) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength), erro = () => new Error('Este arquivo não é um ZIP que o app consiga abrir.')
+  let f = b.length - 22; while (f >= 0 && v.getUint32(f, true) !== 0x06054b50) f--
+  if (f < 0) throw erro()
+  const m = new Map(); let p = v.getUint32(f + 16, true)
+  for (let i = v.getUint16(f + 10, true); i > 0; i--) {
+    if (p + 46 > b.length || v.getUint32(p, true) !== 0x02014b50) throw erro()
+    const modo = v.getUint16(p + 10, true), tam = v.getUint32(p + 20, true), nn = v.getUint16(p + 28, true), loc = v.getUint32(p + 42, true)
+    m.set(new TextDecoder().decode(b.subarray(p + 46, p + 46 + nn)), async () => {
+      if (loc + 30 > b.length) throw erro()
+      const ini = loc + 30 + v.getUint16(loc + 26, true) + v.getUint16(loc + 28, true), dados = b.subarray(ini, ini + tam)
+      if (dados.length !== tam || (modo && modo !== 8)) throw erro()
+      return modo ? new Uint8Array(await new Response(new Blob([dados]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : dados
+    })
+    p += 46 + nn + v.getUint16(p + 30, true) + v.getUint16(p + 32, true)
+  }
+  return m
 }

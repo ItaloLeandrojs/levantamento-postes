@@ -29,7 +29,7 @@ input:not([type=radio],[type=checkbox],[type=file]),select,textarea{font:inherit
 .lista b{font-size:19px}
 .coord{font-variant-numeric:tabular-nums;font-weight:700;font-size:21px;letter-spacing:.01em;display:flex;flex-wrap:wrap;gap:0 18px}
 .linha{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
-.abas{display:grid;grid-template-columns:1fr 1fr;border:1.5px solid var(--acao);border-radius:4px;overflow:hidden}
+.abas{display:grid;grid-template-columns:repeat(3,1fr);border:1.5px solid var(--acao);border-radius:4px;overflow:hidden}
 .abas button{border:0;border-radius:0}
 .opcoes{display:flex;flex-wrap:wrap;gap:8px}
 .opcoes label{margin:0;position:relative}
@@ -69,3 +69,17 @@ button.forte:disabled{border-color:var(--linha);background:var(--painel);color:v
 dialog{border:0;border-radius:6px;padding:22px;width:calc(100% - 32px);max-width:440px;color:var(--tinta)}
 dialog::backdrop{background:rgba(23,24,26,.6)}
 dialog h2{font-size:21px}dialog ol{padding-left:22px;margin:14px 0 18px}dialog li{margin:8px 0}
+.falta{display:block;margin-top:2px}
+#nova{display:flex;width:100%;border:0;border-radius:0;background:var(--laranja-2);color:#fff}
+details{margin-top:14px;border:1.5px solid var(--linha);border-radius:4px;padding:0 14px}
+details[open]{padding-bottom:14px}
+summary{min-height:48px;display:flex;align-items:center;font-weight:650;cursor:pointer;touch-action:manipulation}
+summary::before{content:"+";font-size:22px;width:24px}
+details[open] summary::before{content:"\2212"}
+.pend{list-style:none;margin:12px 0 16px;padding:0;max-height:42vh;overflow:auto;border-top:1px solid var(--linha)}
+dialog .pend li{margin:0}
+.pend a{display:block;padding:12px 0;color:inherit;text-decoration:none;border-bottom:1px solid var(--linha)}
+.fotos .ver{display:block;padding:0;border:0;margin:0;min-height:104px}
+figcaption{font-size:15px;color:var(--fraco);line-height:1.25;margin-top:4px}
+.grande{display:block;width:100%;max-height:60vh;object-fit:contain;background:var(--painel)}
+.dois{align-items:end}
