@@ -1,3 +1,4 @@
+import { DONO, INICIO, FIM } from './modelo.js'
 // Cálculo puro: UTM, média do GPS, etiqueta, DXF e ZIP. Sem tela, para poder testar no Node.
 
 // ---------- UTM (SIRGAS 2000 / GRS80), série de Krüger ----------
@@ -51,23 +52,40 @@ const sete = (v) => String(Math.round(v)).padStart(7, '0')
 export const coordTexto = (u) => `(${sete(u.e)},${sete(u.n)})`
 const limpo = (s) => String(s ?? '').replace(/\s+/g, ' ').trim()
 
-export function linhasEtiqueta(p, fuso) {
+// completo = lista em texto e tela (leva o material); sem ele = etiqueta do CAD, só com os códigos do padrão
+export function linhasEtiqueta(p, fuso, completo = false) {
   const pre = PREFIXO[p.situacao] ?? '', L = []
-  const estr = [temMT(p) && (p.mt ?? []).join(' '), temBT(p) && (p.bt ?? []).join(' ')].filter(Boolean).join(' | ')
-  const principal = [limpo(p.poste), estr].filter(Boolean).join(' ')
-  if (p.trafo === 'sim' && limpo(p.csi)) L.push(`CSI: ${limpo(p.csi).toUpperCase()}`)
-  if (principal) L.push(pre + principal)
-  if (p.material) L.push(`POSTE ${p.material.toUpperCase()}`)
+  const mt = temMT(p) ? (p.mt ?? []).join(' ') : '', bt = temBT(p) ? (p.bt ?? []).join(' ') : ''
+  const poste = limpo(p.poste)
+  const primeira = [poste, mt || bt].filter(Boolean).join(' ')
+  if (primeira) L.push(pre + primeira)
+  if (mt && bt) L.push(pre + bt)
   if (p.trafo === 'sim') L.push(`${pre}${p.trafoTipo === 'tri' ? 'TT' : p.trafoTipo === 'mono' ? 'TM' : 'TRAFO'}${p.kva ? `${p.kva}KVA` : ''}`)
+  if (p.trafo === 'sim' && limpo(p.csi)) L.push(`CSI ${limpo(p.csi).toUpperCase()}`)
   for (const [campo, nome] of [['cf', 'CF'], ['cs', 'CS'], ['pr', 'PR']]) if (temMT(p) && Number(p[campo]) > 0) L.push(`${pre}${p[campo]}x${nome}`)
-  if (p.ater) L.push(`${pre}ATER`)
+  if (p.ater) L.push(`${pre}${temBT(p) && p.trafo !== 'sim' ? 'ATER-SP' : 'ATER'}`)
   if (p.estai) L.push(`${pre}ESTAI`)
-  if (p.ip) L.push(`${pre}IP`)
-  const ramais = [['mono', 'MONO'], ['tri', 'TRIF']].filter(([k]) => Number(p[`ramal_${k}`]) > 0).map(([k, n]) => `${p[`ramal_${k}`]}x${n}`)
-  if (ramais.length) L.push(`RAMAL ${ramais.join(' ')}`)
+  const serv = [p.ip && 'IP', Number(p.ramal_mono) > 0 && `${p.ramal_mono}RLM`, Number(p.ramal_tri) > 0 && `${p.ramal_tri}RLT`].filter(Boolean)
+  if (serv.length) L.push(serv.join(' '))
+  if (p.material && (completo || p.material === 'de fibra')) L.push(`POSTE ${p.material.toUpperCase()}`)
   if (limpo(p.obs)) L.push(`OBS: ${limpo(p.obs)}`)
   L.push(coordTexto(utmDe(p, fuso)), limpo(p.num))
   return L
+}
+
+// o que passa no vão é o que os dois postes têm; se um não foi preenchido, vale o poste de chegada
+export function redeDoVao(v) {
+  const mt = temMT(v.de) && temMT(v.ate), bt = temBT(v.de) && temBT(v.ate)
+  if (mt || bt) return { mt, bt }
+  return { mt: temMT(v.ate), bt: !temMT(v.ate) }
+}
+
+// cabo + metragem colada no fim, como no CAD: AM035T38, P3AN00438. Sem trena, diz que é do GPS.
+export function cabosDoVao(v) {
+  const m = v.trena ? String(Math.round(v.trena)) : ''
+  const rd = redeDoVao(v), c = [rd.mt && limpo(v.ate.caboMT).toUpperCase(), rd.bt && limpo(v.ate.caboBT).toUpperCase()].filter(Boolean)
+  if (!v.trena) return [...c, `${v.gps.toFixed(0)}m GPS`]
+  return c.length ? c.map((x) => x + m) : [`${String(v.trena).replace('.', ',')}m`]
 }
 
 // vãos: liga cada ponto ao ponto de onde a rede vem
@@ -86,52 +104,119 @@ export function listaTexto(lev, pontos) {
   for (const p of pontos) {
     const u = utmDe(p, lev.fuso), x = v.get(p.id)
     L.push(`${p.num}   E ${Math.round(u.e)}   N ${Math.round(u.n)}   (erro ±${p.acc.toFixed(0)} m)`)
-    L.push(...linhasEtiqueta(p, lev.fuso).slice(0, -2).map((l) => `   ${l}`))
-    if (x) L.push(`   Vão ${x.de.num}-${p.num}: ${x.trena ? `${String(x.trena).replace('.', ',')} m na trena` : `${x.gps.toFixed(0)} m pelo GPS`}`)
+    L.push(...linhasEtiqueta(p, lev.fuso, true).slice(0, -2).map((l) => `   ${l}`))
+    if (x) L.push(`   Vão ${x.de.num}-${p.num}: ${x.trena ? `${String(x.trena).replace('.', ',')} m na trena` : `${x.gps.toFixed(0)} m pelo GPS`}${x.trena && cabosDoVao(x)[0].endsWith('m') ? '' : `, cabo ${cabosDoVao(x).filter((c) => !c.endsWith('GPS')).join(' ') || 'não informado'}`}`)
     L.push('')
   }
   return L.filter((x) => x !== null && x !== false && x !== undefined).join('\r\n')
 }
 
-// ---------- DXF R12 ----------
-export function gerarDxf(lev, pontos) {
-  const o = [], g = (...a) => { for (let i = 0; i < a.length; i += 2) o.push(a[i], a[i + 1]) }
-  const num = (v) => v.toFixed(3)
-  const linha = (cam, x1, y1, x2, y2) => g(0, 'LINE', 8, cam, 10, num(x1), 20, num(y1), 30, '0.0', 11, num(x2), 21, num(y2), 31, '0.0')
-  const texto = (cam, x, y, h, t) => g(0, 'TEXT', 8, cam, 10, num(x), 20, num(y), 30, '0.0', 40, h, 1, t)
-  const U = pontos.map((p) => utmDe(p, lev.fuso))
-  const xs = U.length ? U.map((u) => u.e) : [0], ys = U.length ? U.map((u) => u.n) : [0]
-  g(0, 'SECTION', 2, 'HEADER', 9, '$ACADVER', 1, 'AC1009', 9, '$INSBASE', 10, '0.0', 20, '0.0', 30, '0.0',
-    9, '$EXTMIN', 10, num(Math.min(...xs) - 30), 20, num(Math.min(...ys) - 30), 30, '0.0',
-    9, '$EXTMAX', 10, num(Math.max(...xs) + 60), 20, num(Math.max(...ys) + 30), 30, '0.0', 0, 'ENDSEC')
-  const camadas = [['0', 7], ['POSTE', 7], ['ETIQUETA', 5], ['VAO_MT', 1], ['VAO_BT', 3], ['COTA_VAO', 7]]
-  g(0, 'SECTION', 2, 'TABLES', 0, 'TABLE', 2, 'LTYPE', 70, 1, 0, 'LTYPE', 2, 'CONTINUOUS', 70, 0, 3, 'Solid line', 72, 65, 73, 0, 40, '0.0', 0, 'ENDTAB')
-  g(0, 'TABLE', 2, 'LAYER', 70, camadas.length)
-  for (const [n, c] of camadas) g(0, 'LAYER', 2, n, 70, 0, 62, c, 6, 'CONTINUOUS')
-  g(0, 'ENDTAB', 0, 'TABLE', 2, 'STYLE', 70, 1, 0, 'STYLE', 2, 'STANDARD', 70, 0, 40, '0.0', 41, '1.0', 50, '0.0', 71, 0, 42, '2.0', 3, 'txt', 4, '', 0, 'ENDTAB', 0, 'ENDSEC')
-  // POE = existente (cheio), PI = novo (vazado), POSTE_RETIRAR = com diagonal
-  g(0, 'SECTION', 2, 'BLOCKS')
-  for (const b of ['POE', 'PI', 'POSTE_RETIRAR']) {
-    g(0, 'BLOCK', 8, '0', 2, b, 70, 0, 10, '0.0', 20, '0.0', 30, '0.0', 3, b)
-    linha('0', -1, -0.6, 1, -0.6); linha('0', 1, -0.6, 1, 0.6); linha('0', 1, 0.6, -1, 0.6); linha('0', -1, 0.6, -1, -0.6)
-    if (b === 'POE') g(0, 'SOLID', 8, '0', 10, '-1.0', 20, '-0.6', 30, '0.0', 11, '1.0', 21, '-0.6', 31, '0.0', 12, '-1.0', 22, '0.6', 32, '0.0', 13, '1.0', 23, '0.6', 33, '0.0')
-    if (b === 'POSTE_RETIRAR') linha('0', -1, -0.6, 1, 0.6)
-    g(0, 'ENDBLK', 8, '0')
+// ---------- Posição das etiquetas ----------
+// Medidas dos desenhos: letra 1,7; linha 2,83; traço da seta com 26,48 embaixo da primeira linha.
+const H = 1.7, PASSO = 2.83, TRACO = 26.48, LARG = 29.06, LETRA = 1.5
+const area = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0))
+// comprimento do trecho P-Q que passa por dentro da caixa (Liang-Barsky)
+function dentro(p, q, c) {
+  let t0 = 0, t1 = 1; const dx = q.x - p.x, dy = q.y - p.y
+  for (const [d, r] of [[-dx, p.x - c.x0], [dx, c.x1 - p.x], [-dy, p.y - c.y0], [dy, c.y1 - p.y]]) {
+    if (!d) { if (r < 0) return 0; continue }
+    const t = r / d; if (d < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t)
   }
-  g(0, 'ENDSEC', 0, 'SECTION', 2, 'ENTITIES')
-  for (const v of vaos(pontos, lev.fuso)) {
-    linha(temMT(v.ate) ? 'VAO_MT' : 'VAO_BT', v.a.e, v.a.n, v.b.e, v.b.n)
-    texto('COTA_VAO', (v.a.e + v.b.e) / 2, (v.a.n + v.b.n) / 2 + 0.6, '1.5', v.trena ? `${String(v.trena).replace('.', ',')}m` : `${v.gps.toFixed(0)}m (GPS)`)
-  }
-  pontos.forEach((p, i) => {
-    const u = U[i], bloco = p.situacao === 'novo' ? 'PI' : p.situacao === 'retirar' ? 'POSTE_RETIRAR' : 'POE'
-    g(0, 'INSERT', 8, 'POSTE', 2, bloco, 10, num(u.e), 20, num(u.n), 30, '0.0')
-    const L = linhasEtiqueta(p, lev.fuso), h = 1.5, passo = 2.5
-    linha('ETIQUETA', u.e, u.n, u.e + 5, u.n + 4)
-    L.forEach((t, k) => texto('ETIQUETA', u.e + 5.5, u.n + 4 + (L.length - 1 - k) * passo, h, t))
+  return t1 > t0 ? (t1 - t0) * Math.hypot(dx, dy) : 0
+}
+export function posicionar(postes, trechos, textosVao) {
+  const caixas = [...textosVao, ...postes.map((p) => ({ x0: p.x - 3, x1: p.x + 3, y0: p.y - 3.5, y1: p.y + 3.5 }))], setas = []
+  return postes.map((p) => {
+    const linhas = p.linhas.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * LETRA) / LARG)), 0)
+    let melhor = null
+    for (const lado of [1, -1]) for (const dx of [10.6, 16, 24, 34, 46]) for (const dy of [0.3, 7, 14, 22, 32, 44, -7, -14, -22, -32, -44]) {
+      const meio = { x: p.x + lado * dx, y: p.y + dy }, x0 = lado > 0 ? meio.x : meio.x - TRACO
+      const c = { x0, x1: x0 + LARG, y1: meio.y + 2.72 + 0.4, y0: meio.y + 2.72 - linhas * PASSO }
+      let nota = Math.hypot(dx, dy) * 0.6 + (lado < 0 ? 2 : 0)
+      for (const o of caixas) { nota += area(c, o) * 20; nota += dentro(p, meio, o) * (o.x0 < p.x && o.x1 > p.x && o.y0 < p.y && o.y1 > p.y ? 0 : 8) }
+      for (const t of trechos) nota += dentro(t.a, t.b, c) * 5
+      for (const t of setas) nota += dentro(t.a, t.b, c) * 8
+      if (!melhor || nota < melhor.nota) melhor = { nota, meio, c, fim: { x: meio.x + lado * TRACO, y: meio.y }, texto: { x: x0 + 1.27, y: meio.y + 2.72 } }
+    }
+    caixas.push(melhor.c); setas.push({ a: p, b: melhor.meio })
+    return melhor
   })
-  g(0, 'ENDSEC', 0, 'EOF')
-  return latin1(o.join('\r\n') + '\r\n')
+}
+
+// ---------- DXF 2000 no padrão dos desenhos ----------
+const cor = (l) => (l.startsWith('(1)') ? 5 : l.startsWith('(3)') ? 6 : 0)
+const mtexto = (t) => t.replace(/\\/g, '/').replace(/[{}]/g, '')
+export function gerarDxf(lev, pontos) {
+  const o = []; let mao = 0xa000
+  const n3 = (v) => v.toFixed(3)
+  const ent = (tipo, camada, sub, ...pares) => {
+    o.push('0', tipo, '5', (mao++).toString(16).toUpperCase(), '330', DONO, '100', 'AcDbEntity', '8', camada)
+    const g = pares.splice(0, pares.findIndex((x) => x === '|') + 1).slice(0, -1); o.push(...g.map(String), '100', sub, ...pares.map(String))
+  }
+  const U = pontos.map((p) => utmDe(p, lev.fuso)), V = vaos(pontos, lev.fuso)
+  // Símbolo do poste: 1,5 x 3 m. Na MT ele fica atravessado e a linha sai do MEIO do lado comprido;
+  // só com BT ele fica alinhado e a linha vai de PONTA a ponta. Com as duas, a BT corre ao lado, pela ponta.
+  const poste = new Map(pontos.map((p, i) => [p.id, { x: U[i].e, y: U[i].n, mt: temMT(p), dirs: [] }]))
+  for (const v of V) {
+    const g = Math.atan2(v.b.n - v.a.n, v.b.e - v.a.e), mt = redeDoVao(v).mt
+    if (mt) poste.get(v.de.id).mt = poste.get(v.ate.id).mt = true
+    poste.get(v.de.id).dirs.push({ g, mt }); poste.get(v.ate.id).dirs.push({ g, mt })
+  }
+  for (const q of poste.values()) {
+    const d = [...q.dirs].sort((a, b) => b.mt - a.mt).filter((x, _, l) => x.mt === l[0].mt).slice(0, 2)
+    // média de direções sem sentido (0° e 180° são a mesma): dobra o ângulo, soma e divide
+    q.rede = d.length ? Math.atan2(d.reduce((t, x) => t + Math.sin(2 * x.g), 0), d.reduce((t, x) => t + Math.cos(2 * x.g), 0)) / 2 : 0
+    q.rot = !d.length || q.mt ? q.rede : q.rede - Math.PI / 2
+    q.eu = { x: Math.cos(q.rot), y: Math.sin(q.rot) }; q.ev = { x: -q.eu.y, y: q.eu.x }
+  }
+  // ponto da borda do símbolo onde a linha encosta; lado = para que lado a BT corre quando há MT
+  const encosta = (q, alvo, bt, lado) => {
+    const d = { x: alvo.x - q.x, y: alvo.y - q.y }, pu = d.x * q.eu.x + d.y * q.eu.y, pv = d.x * q.ev.x + d.y * q.ev.y
+    const pt = (u, w) => ({ x: q.x + q.eu.x * u + q.ev.x * w, y: q.y + q.eu.y * u + q.ev.y * w })
+    if (Math.abs(pu) < Math.abs(pv)) return pt(0, Math.sign(pv) * 1.5)
+    return pt(Math.sign(pu) * 0.75, bt && q.mt ? (q.ev.x * lado.x + q.ev.y * lado.y >= 0 ? 1.5 : -1.5) : 0)
+  }
+  const textosVao = [], trechos = []
+  for (const v of V) {
+    const A = poste.get(v.de.id), B = poste.get(v.ate.id), dx = B.x - A.x, dy = B.y - A.y, rd = redeDoVao(v)
+    let ang = (Math.atan2(dy, dx) * 180) / Math.PI
+    if (ang > 90.01) ang -= 180; if (ang <= -89.99) ang += 180
+    const r = (ang * Math.PI) / 180, nx = -Math.sin(r), ny = Math.cos(r), mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2
+    for (const c of [rd.bt && 'LINHABT', rd.mt && 'LINHAMT'].filter(Boolean)) {
+      const bt = c === 'LINHABT', a = encosta(A, B, bt, { x: -nx, y: -ny }), b = encosta(B, A, bt, { x: -nx, y: -ny })
+      trechos.push({ a, b })
+      ent('LINE', c, 'AcDbLine', ...(bt ? [] : [48, 8]), '|', 10, n3(a.x), 20, n3(a.y), 30, '0.0', 11, n3(b.x), 21, n3(b.y), 31, '0.0')
+    }
+    cabosDoVao(v).forEach((t, i) => {
+      const f = i === 0 ? 1.9 : (rd.mt && rd.bt ? -3.4 : -1.9) - (i - 1) * PASSO, x = mx + nx * f, y = my + ny * f, w = (t.length * LETRA) / 2
+      ent('MTEXT', 'CONDUTOR', 'AcDbMText', 62, cor(t) || 7, '|', 10, n3(x), 20, n3(y), 30, '0.0', 40, H, 41, '0.0', 71, 5, 72, 5, 1, mtexto(t), 7, 'ROMANS', 50, ang.toFixed(4))
+      const cx = Math.abs(Math.cos(r)) * w + Math.abs(nx), cy = Math.abs(Math.sin(r)) * w + Math.abs(ny)
+      textosVao.push({ x0: x - cx, x1: x + cx, y0: y - cy, y1: y + cy })
+    })
+  }
+  const lugar = posicionar(U.map((u, i) => ({ x: u.e, y: u.n, linhas: linhasEtiqueta(pontos[i], lev.fuso) })), trechos, textosVao)
+  const bloco = (nome, cam, u, ang = 0) => ent('INSERT', cam, 'AcDbBlockReference', '|', 2, nome, 10, n3(u.e), 20, n3(u.n), 30, '0.0', 50, ang.toFixed(4))
+  pontos.forEach((p, i) => {
+    const u = U[i], q = lugar[i], pst = poste.get(p.id), g = (pst.rede * 180) / Math.PI
+    bloco({ novo: 'PI', retirar: 'PR' }[p.situacao] ?? 'POE', 'POSTE', u, (pst.rot * 180) / Math.PI)
+    // símbolos do lado oposto ao da etiqueta
+    const oposto = Math.sin((g * Math.PI) / 180) * -(q.meio.x - u.e) + Math.cos((g * Math.PI) / 180) * (q.meio.y - u.n) > 0 ? 180 : 0
+    const borda = pst.mt || !pst.dirs.length ? 1.5 : 0.75
+    const r = ((g + oposto + 90) * Math.PI) / 180, solta = { e: u.e + Math.cos(r) * borda, n: u.n + Math.sin(r) * borda }
+    if (p.trafo === 'sim') bloco({ novo: 'TI', realocar: 'T2', retirar: 'T3' }[p.situacao] ?? 'TE', 'TRAFO', solta, g + oposto)
+    if (p.ater) bloco('A', 'ATERRAMENTO', p.trafo === 'sim' ? { e: solta.e + Math.cos(r) * 2.2, n: solta.n + Math.sin(r) * 2.2 } : solta, g + oposto)
+    const k = 1.2 / Math.hypot(q.meio.x - u.e, q.meio.y - u.n), ponta = { x: u.e + (q.meio.x - u.e) * k, y: u.n + (q.meio.y - u.n) * k }
+    ent('LEADER', p.situacao === 'existente' ? 'DESCRIÇÃOEXISTENTE' : 'DESCRICAOPROJETADA', 'AcDbLeader', '|', 3, 'DISTANCIA', 71, 1, 72, 0, 73, 3, 74, 1, 75, 0, 40, H, 41, TRACO, 76, 3,
+      ...[ponta, q.meio, q.fim].flatMap((a) => [10, n3(a.x), 20, n3(a.y), 30, '0.0']), 211, q.fim.x > q.meio.x ? '1.0' : '-1.0', 221, '0.0', 231, '0.0')
+    const L = linhasEtiqueta(p, lev.fuso)
+    const corpo = L.map((l, j) => (j === L.length - 1 ? `{\\fArial Black|b0|i0|c0|p34;\\C0;${mtexto(l)}}` : l.startsWith('CSI ') ? `{\\fArial Black|b0|i0|c0|p34;\\C1;${mtexto(l.slice(4))}}` : `{\\C${l.startsWith('POSTE ') ? 1 : cor(l)};${mtexto(l)}}`)).join('\\P')
+    const partes = corpo.match(/[\s\S]{1,250}/g)
+    ent('MTEXT', 'DESCRICAOPROJETADA', 'AcDbMText', '|', 10, n3(q.texto.x), 20, n3(q.texto.y), 30, '0.0', 40, H, 41, LARG, 71, 1, 72, 5, ...partes.flatMap((t, j) => [j === partes.length - 1 ? 1 : 3, t]), 7, 'ROMANS', 73, 1, 44, '1.0')
+  })
+  const xs = [...U.map((u) => u.e), ...lugar.flatMap((q) => [q.c.x0, q.c.x1])], ys = [...U.map((u) => u.n), ...lugar.flatMap((q) => [q.c.y0, q.c.y1])]
+  const lim = { '@EXTMINX@': xs.length ? Math.min(...xs) - 10 : 0, '@EXTMINY@': ys.length ? Math.min(...ys) - 10 : 0, '@EXTMAXX@': xs.length ? Math.max(...xs) + 10 : 1, '@EXTMAXY@': ys.length ? Math.max(...ys) + 10 : 1 }
+  const inicio = INICIO.replace(/@EXTM\w+@/g, (m) => n3(lim[m]))
+  return latin1((inicio + (o.length ? o.join('\n') + '\n' : '') + FIM).replace(/\n/g, '\r\n'))
 }
 
 // DXF antigo usa a página de código do Windows, não UTF-8

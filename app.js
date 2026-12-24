@@ -1,4 +1,4 @@
-import { mediaGps, nivel, utmDe, fusoDe, latLonParaUtm, temMT, temBT, linhasEtiqueta, vaos, listaTexto, gerarDxf, gerarZip } from './core.js'
+import { mediaGps, nivel, utmDe, fusoDe, latLonParaUtm, temMT, temBT, linhasEtiqueta, redeDoVao, vaos, listaTexto, gerarDxf, gerarZip } from './core.js'
 
 const $ = (s, r = document) => r.querySelector(s)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
@@ -57,6 +57,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && gp
 
 // ---------- Navegação ----------
 const cab = (titulo, volta, sinal) => {
+  topo.className = ''
   topo.innerHTML = `${volta ? `<a href="${volta}" aria-label="Voltar">‹</a>` : ''}<h1>${esc(titulo)}</h1>${sinal ? '<span id="sinal"></span>' : ''}`
   if (sinal) mostrarSinal()
 }
@@ -79,15 +80,15 @@ addEventListener('hashchange', abrir)
 async function telaInicio(vale) {
   const ls = (await todos('lev')).sort((a, b) => b.criado - a.criado), ps = await todos('pontos')
   if (!vale()) return
-  cab('Levantamento de Postes')
+  topo.className = 'capa'; topo.innerHTML = '<img src="logo.svg" alt=""><h1>LS LEVANTAMENTO</h1><p>Postes e coordenadas em campo</p>'
   tela.innerHTML = `
-    <form id="novo"><label for="nome">Nome ou número da obra</label><input id="nome" required maxlength="60" autocomplete="off">
+    <form id="novo"><h2>Novo levantamento</h2><label for="nome">Nome ou número da obra</label><input id="nome" required maxlength="60" autocomplete="off">
     <label for="mun">Município</label><input id="mun" maxlength="60" autocomplete="off">
-    <button class="cheio larga" style="margin-top:16px">Começar levantamento</button></form>
+    <button class="forte larga" style="margin-top:18px">Começar levantamento</button></form>
     ${ls.length ? `<h2 style="margin-top:28px;font-size:19px">Levantamentos neste celular</h2><ul class="lista">${ls.map((l) => {
       const n = ps.filter((p) => p.lev === l.id).length
       return `<li><a href="#/l/${l.id}"><b>${esc(l.nome)}</b><br><span class="dica">${esc(l.municipio)}${l.municipio ? ', ' : ''}${new Date(l.criado).toLocaleDateString('pt-BR')}, ${n} ${n === 1 ? 'poste' : 'postes'}</span></a></li>` }).join('')}</ul>` : ''}
-    <p class="dica" style="margin-top:20px">Os dados ficam só neste celular. No fim do dia, baixe o ZIP e mande para o escritório.</p>`
+    <p class="dica" style="margin-top:20px">Os dados ficam só neste celular. No fim do dia, toque em Compartilhar ZIP e mande para o escritório.</p>`
   $('#novo').onsubmit = async (e) => {
     e.preventDefault()
     const l = { id: crypto.randomUUID(), nome: $('#nome').value.trim(), municipio: $('#mun').value.trim(), criado: Date.now(), fuso: null }
@@ -106,35 +107,54 @@ async function telaLev(vale, id) {
   const ps = await pontosDe(id); if (!vale()) return
   cab(lev.nome, '#/', true)
   tela.innerHTML = `${abas(id, 'l')}
-    ${ps.length ? `<p class="dica" style="margin-top:12px">UTM SIRGAS 2000, fuso ${lev.fuso}</p><ul class="lista">${ps.map((p) => `
+    ${ps.length ? `<button data-a="zip" class="larga" style="margin-top:12px">Compartilhar ZIP</button><p class="dica" style="margin-top:12px">UTM SIRGAS 2000, fuso ${lev.fuso}</p><ul class="lista">${ps.map((p) => `
       <li><a href="#/p/${p.id}"><span class="linha"><b>${esc(p.num)}</b><span class="dica ${nivel(p.acc)}">±${Math.ceil(p.acc)} m</span></span>
-      ${EN(utmDe(p, lev.fuso))}<span class="dica">${esc(linhasEtiqueta(p, lev.fuso).slice(0, -2).join('  ')) || 'Falta preencher'}</span></a></li>`).join('')}</ul>
-      <div class="acoes"><button data-a="zip">Baixar tudo (DXF, lista e fotos)</button><button data-a="dxf">Baixar só o DXF</button><button data-a="lista">Enviar lista de coordenadas</button><button data-a="del" class="perigo">Apagar levantamento</button></div>`
+      ${EN(utmDe(p, lev.fuso))}<span class="dica">${esc(linhasEtiqueta(p, lev.fuso, true).slice(0, -2).join('  ')) || 'Falta preencher'}</span></a></li>`).join('')}</ul>
+      <div class="acoes"><button data-a="dxf">Baixar só o DXF</button><button data-a="lista">Enviar lista de coordenadas</button><button data-a="del" class="perigo">Apagar levantamento</button></div>`
     : `<p style="margin:28px 0">Nenhum poste ainda. Fique ao lado do primeiro poste e toque em <b>Marcar poste</b>.</p><button data-a="del" class="perigo">Apagar levantamento</button>`}
-    <div class="rodape"><a class="botao cheio" href="#/m/${id}">Marcar poste</a></div>`
+    <div class="rodape"><a class="botao forte" href="#/m/${id}">Marcar poste</a></div>`
   const arq = lev.nome.normalize('NFD').replace(/[^\w-]+/g, '_').slice(0, 40)
   tela.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return
     if (b.dataset.ir) return ir(b.dataset.ir, true)
     if (b.dataset.a === 'dxf') baixar([gerarDxf(lev, ps)], `${arq}.dxf`, 'application/dxf')
     if (b.dataset.a === 'zip') {
-      const arqs = [{ nome: `${arq}.dxf`, bytes: gerarDxf(lev, ps) }, { nome: 'coordenadas.txt', bytes: new TextEncoder().encode('\ufeff' + listaTexto(lev, ps)) }]
-      for (const p of ps) {
-        const fs = await todos('fotos', 'ponto', p.id)
-        for (const [i, f] of fs.entries()) arqs.push({ nome: `fotos/${p.num.replace(/[^\w-]/g, '_')}_${i + 1}_${f.id.slice(0, 4)}.jpg`, bytes: new Uint8Array(await f.blob.arrayBuffer()) })
-      }
-      baixar(gerarZip(arqs), `${arq}.zip`, 'application/zip')
+      b.disabled = true; b.textContent = 'Preparando o ZIP...'
+      try {
+        const arqs = [{ nome: `${arq}.dxf`, bytes: gerarDxf(lev, ps) }, { nome: 'coordenadas.txt', bytes: new TextEncoder().encode('\ufeff' + listaTexto(lev, ps)) }]
+        for (const p of ps) {
+          const fs = await todos('fotos', 'ponto', p.id)
+          for (const [i, f] of fs.entries()) arqs.push({ nome: `fotos/${p.num.replace(/[^\w-]/g, '_')}_${i + 1}_${f.id.slice(0, 4)}.jpg`, bytes: new Uint8Array(await f.blob.arrayBuffer()) })
+        }
+        const d = new Date(), dois = (n) => String(n).padStart(2, '0')
+        await compartilharZip(gerarZip(arqs), `${arq}_${dois(d.getDate())}-${dois(d.getMonth() + 1)}_${dois(d.getHours())}h${dois(d.getMinutes())}.zip`, lev, ps.length)
+      } catch { avisar('Não deu para montar o ZIP. Tente de novo.') }
+      b.disabled = false; b.textContent = 'Compartilhar ZIP'
     }
     if (b.dataset.a === 'lista') {
       const text = listaTexto(lev, ps)
       try { if (navigator.share) await navigator.share({ title: lev.nome, text }); else { await navigator.clipboard.writeText(text); avisar('Lista copiada. Cole no WhatsApp.') } }
-      catch (x) { if (x.name !== 'AbortError') avisar('Não deu para enviar. Use Baixar tudo.') }
+      catch (x) { if (x.name !== 'AbortError') avisar('Não deu para enviar. Use Compartilhar ZIP.') }
     }
     if (b.dataset.a === 'del' && confirm(`Apagar "${lev.nome}" com ${ps.length} poste(s) e as fotos? Não dá para desfazer.`)) {
       for (const p of ps) await apagarPonto(p.id)
       await apagar('lev', id); ir('#/', true)
     }
   }
+}
+// O Chrome só deixa um site mandar alguns tipos de arquivo, e ZIP costuma ficar de fora.
+// Tenta mandar direto; se o celular recusar, salva em Downloads e abre o WhatsApp para anexar.
+async function compartilharZip(partes, nome, lev, n) {
+  const f = new File(partes, nome, { type: 'application/zip' })
+  if (navigator.canShare?.({ files: [f] })) {
+    try { await navigator.share({ files: [f], title: lev.nome }); return } catch (e) { if (e.name === 'AbortError') return }
+  }
+  baixar([f], nome, 'application/zip')
+  const texto = `Levantamento ${lev.nome}: ${n} ${n === 1 ? 'poste' : 'postes'}. O arquivo ${nome} vai em anexo.`
+  const d = document.createElement('dialog')
+  d.innerHTML = `<h2>ZIP salvo no celular</h2><ol><li>Toque em <b>Abrir WhatsApp</b> e escolha o contato.</li><li>Na conversa, toque no clipe e em <b>Documento</b>.</li><li>Escolha o primeiro da lista:<br><b style="overflow-wrap:anywhere">${esc(nome)}</b></li></ol>
+    <a class="botao forte larga" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(texto)}">Abrir WhatsApp</a><button class="larga" style="margin-top:10px">Fechar</button>`
+  document.body.append(d); d.querySelector('button').onclick = () => d.close(); d.onclose = () => d.remove(); d.showModal()
 }
 function baixar(partes, nome, type) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(partes, { type })); a.download = nome; a.click()
@@ -176,12 +196,12 @@ function svgCroqui(lev, ps, larg, alt, z) {
   const X = (a) => me + (a.e - e0) * k, Y = (a) => H - mv - (a.n - n0) * k
   const passo = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find((m) => m * k > 50) ?? 10000
   const halo = 'paint-order="stroke" stroke="#fff" stroke-width="4" stroke-linejoin="round"'
-  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="system-ui,Roboto,sans-serif" fill="#10201a" role="img" aria-label="Croqui com ${ps.length} postes">
-    ${vaos(ps, lev.fuso).map((v) => `<line x1="${X(v.a)}" y1="${Y(v.a)}" x2="${X(v.b)}" y2="${Y(v.b)}" stroke="${temMT(v.ate) ? '#b3201a' : '#0a6b3d'}" stroke-width="2.5"/><text x="${(X(v.a) + X(v.b)) / 2}" y="${(Y(v.a) + Y(v.b)) / 2 - 5}" font-size="13" text-anchor="middle" ${halo}>${v.trena ? `${String(v.trena).replace('.', ',')} m` : `~${v.gps.toFixed(0)} m`}</text>`).join('')}
-    ${ps.map((p) => { const a = U.get(p.id), x = X(a), y = Y(a); return `<g data-p="${p.id}"><circle cx="${x}" cy="${y}" r="24" fill="transparent"/><rect x="${x - 7}" y="${y - 5}" width="14" height="10" fill="${p.situacao === 'novo' ? '#fff' : '#10201a'}" stroke="#10201a" stroke-width="2"/>
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="system-ui,Roboto,sans-serif" fill="#17181a" role="img" aria-label="Croqui com ${ps.length} postes">
+    ${vaos(ps, lev.fuso).map((v) => `<line x1="${X(v.a)}" y1="${Y(v.a)}" x2="${X(v.b)}" y2="${Y(v.b)}" stroke="${redeDoVao(v).mt ? '#d23b2f' : '#3f8f2a'}" stroke-width="2.5"/><text x="${(X(v.a) + X(v.b)) / 2}" y="${(Y(v.a) + Y(v.b)) / 2 - 5}" font-size="13" text-anchor="middle" ${halo}>${v.trena ? `${String(v.trena).replace('.', ',')} m` : `~${v.gps.toFixed(0)} m`}</text>`).join('')}
+    ${ps.map((p) => { const a = U.get(p.id), x = X(a), y = Y(a); return `<g data-p="${p.id}"><circle cx="${x}" cy="${y}" r="24" fill="transparent"/><rect x="${x - 7}" y="${y - 5}" width="14" height="10" fill="${p.situacao === 'novo' ? '#fff' : '#17181a'}" stroke="#17181a" stroke-width="2"/>
       <text x="${x + 13}" y="${y - 9}" font-size="16" font-weight="800" ${halo}>${esc(p.num)}</text><text x="${x + 13}" y="${y + 19}" font-size="12" ${halo}>E ${Math.round(a.e)}</text><text x="${x + 13}" y="${y + 33}" font-size="12" ${halo}>N ${Math.round(a.n)}</text></g>` }).join('')}
-    <path d="M${W - 24} 38V14m-6 9 6-10 6 10" fill="none" stroke="#10201a" stroke-width="2"/><text x="${W - 24}" y="54" font-size="14" font-weight="700" text-anchor="middle">N</text>
-    <path d="M14 ${H - 16}v5h${passo * k}v-5" fill="none" stroke="#10201a" stroke-width="2"/><text x="${18 + passo * k}" y="${H - 10}" font-size="12">${passo} m</text></svg>`
+    <path d="M${W - 24} 38V14m-6 9 6-10 6 10" fill="none" stroke="#17181a" stroke-width="2"/><text x="${W - 24}" y="54" font-size="14" font-weight="700" text-anchor="middle">N</text>
+    <path d="M14 ${H - 16}v5h${passo * k}v-5" fill="none" stroke="#17181a" stroke-width="2"/><text x="${18 + passo * k}" y="${H - 10}" font-size="12">${passo} m</text></svg>`
 }
 
 // ---------- Medir ----------
@@ -198,7 +218,7 @@ async function telaMedir(vale, id, refazer) {
     <div class="medidor"><div class="erro" id="erro">...</div><p id="fala" class="dica" aria-live="polite">Buscando o GPS</p>
     <div class="coord" id="coord"></div><progress id="barra" max="${META}" value="0" aria-label="Leituras"></progress><p class="dica" id="conta"></p></div>
     <button id="zerar" class="larga">Recomeçar a medição</button>
-    <div class="rodape"><button class="cheio" id="salvar" disabled>Aguarde...</button></div>`
+    <div class="rodape"><button class="forte" id="salvar" disabled>Aguarde...</button></div>`
   let comecou, avisou, salvando = false
   const comecar = () => { gps.inicio = comecou = Date.now(); gps.leituras = []; avisou = false; pintar() }
   const pintar = () => {
@@ -238,6 +258,7 @@ async function telaMedir(vale, id, refazer) {
 
 // ---------- Ficha ----------
 const POSTES = ['150/8', '300/8', '150/9', '300/9', '600/9', '300/10,5', '600/10,5', '300/11', '600/11', '300/12', '600/12', '1000/12']
+const CABO_BT = ['AM025M', 'AM035M', 'AM035T', 'AM050T', 'AM070T', 'AM095T', '2AN004', '3AN004', '4AN004', '5AN004'], CABO_MT = ['P3AN004', 'P3AN010', 'P3AN266', 'P2AN004', 'P1AZ007']
 const KVA = { mono: ['5', '10', '15', '25'], tri: ['15', '30', '45', '75', '112,5', '150', '225', '300'] }
 const radios = (nome, v, ops) => `<div class="opcoes">${ops.map(([k, t]) => `<label><input type="radio" name="${nome}" value="${k}" ${v === k ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>`
 const campo = (rot, dentro) => `<fieldset><legend>${rot}</legend>${dentro}</fieldset>`
@@ -280,6 +301,8 @@ async function telaFicha(vale, id) {
     ${campo('Quantos ramais de ligação?', `<div class="dois">${qtd('ramal_mono', p.ramal_mono, 'Monofásicos')}${qtd('ramal_tri', p.ramal_tri, 'Trifásicos')}</div>`)}
     <div class="dois"><div><label for="de">Rede vem do</label><select id="de" name="de">${opt([['', 'Nenhum'], ...outros.map((x) => [x.id, x.num])], p.de)}</select></div>
     <div><label for="vao">Vão na trena (m)</label><input id="vao" name="vao" inputmode="decimal" value="${esc(p.vao)}" maxlength="7"></div></div>
+    <div class="dois"><div id="cx-cmt"><label for="caboMT">Cabo de MT</label><input id="caboMT" name="caboMT" list="lmt" value="${esc(p.caboMT)}" maxlength="14" placeholder="P3AN004" autocapitalize="characters"></div><div id="cx-cbt"><label for="caboBT">Cabo de BT</label><input id="caboBT" name="caboBT" list="lbt" value="${esc(p.caboBT)}" maxlength="14" placeholder="AM035T" autocapitalize="characters"></div></div>
+    <datalist id="lmt">${CABO_MT.map((x) => `<option value="${x}">`).join('')}</datalist><datalist id="lbt">${CABO_BT.map((x) => `<option value="${x}">`).join('')}</datalist>
     <p class="dica" id="confere" style="margin-top:8px"></p>
     <label for="obs">Observação</label><textarea id="obs" name="obs" rows="3" maxlength="200">${esc(p.obs)}</textarea>
     </form>
@@ -288,7 +311,7 @@ async function telaFicha(vale, id) {
     <div class="rodape"><a class="botao cheio" href="#/l/${p.lev}">Concluir</a></div>`
   const f = $('#f')
   const arrumar = () => {
-    $('#cx-mt').hidden = !temMT(p); $('#cx-bt').hidden = !temBT(p); $('#cx-tr').hidden = p.trafo !== 'sim'
+    $('#cx-mt').hidden = !temMT(p); $('#cx-bt').hidden = !temBT(p); $('#cx-cmt').hidden = !temMT(p); $('#cx-cbt').hidden = !temBT(p); $('#cx-tr').hidden = p.trafo !== 'sim'
     const c = f._cruz.value; $('#bif').hidden = !'NMB'.includes(c)
     tela.querySelectorAll('[data-mt]').forEach((b) => (b.textContent = c + ('NMB'.includes(c) ? f._fase.value : '') + b.dataset.mt))
     for (const k of ['mt', 'bt']) $(`#esc-${k}`).innerHTML = p[k].map((s, i) => `<button type="button" data-tira="${k}" data-i="${i}" aria-label="Tirar ${esc(s)}">${esc(s)} ✕</button>`).join('')
@@ -322,9 +345,9 @@ async function telaFicha(vale, id) {
     if (d.tira) { p[d.tira].splice(Number(d.i), 1); guardar(); arrumar() }
   }
   if (ant) $('#copiar').onclick = async () => {
-    for (const k of ['situacao', 'poste', 'material', 'rede']) p[k] = ant[k]
+    for (const k of ['situacao', 'poste', 'material', 'rede', 'caboMT', 'caboBT']) p[k] = ant[k]
     p.mt = [...ant.mt]; p.bt = [...ant.bt]
-    await guardar(); await telaFicha(vale, id); avisar('Copiado: poste, material, rede e estruturas. Confira cada um.')
+    await guardar(); await telaFicha(vale, id); avisar('Copiado: poste, material, rede, estruturas e cabos. Confira cada um.')
   }
   let urls = []
   const verFotos = async () => {
