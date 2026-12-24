@@ -1,5 +1,5 @@
 // Guarda o app no celular para abrir sem internet. Mudou algum arquivo? Suba o número da versão.
-const VERSAO = 'postes-v4'
+const VERSAO = 'postes-v5'
 const ARQUIVOS = ['./', 'index.html', 'estilo.css', 'app.js', 'core.js', 'modelo.js', 'logo.svg', 'manifest.webmanifest', 'icone-192.png', 'icone-512.png']
 self.addEventListener('install', (e) => e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS.map((a) => new Request(a, { cache: 'reload' })))).then(() => self.skipWaiting())))
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((n) => n.startsWith('postes-') && n !== VERSAO).map((n) => caches.delete(n)))).then(() => self.clients.claim())))

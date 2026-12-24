@@ -215,7 +215,10 @@ export function gerarDxf(lev, pontos) {
   })
   const xs = [...U.map((u) => u.e), ...lugar.flatMap((q) => [q.c.x0, q.c.x1])], ys = [...U.map((u) => u.n), ...lugar.flatMap((q) => [q.c.y0, q.c.y1])]
   const lim = { '@EXTMINX@': xs.length ? Math.min(...xs) - 10 : 0, '@EXTMINY@': ys.length ? Math.min(...ys) - 10 : 0, '@EXTMAXX@': xs.length ? Math.max(...xs) + 10 : 1, '@EXTMAXY@': ys.length ? Math.max(...ys) + 10 : 1 }
-  const inicio = INICIO.replace(/@EXTM\w+@/g, (m) => n3(lim[m]))
+  // vista ao abrir no CAD: centro do desenho e altura que cabe tudo (1,34 = largura/altura gravada no VPORT)
+  const vx = lim['@EXTMAXX@'] - lim['@EXTMINX@'], vy = lim['@EXTMAXY@'] - lim['@EXTMINY@']
+  Object.assign(lim, { '@VISTAX@': lim['@EXTMINX@'] + vx / 2, '@VISTAY@': lim['@EXTMINY@'] + vy / 2, '@VISTAH@': xs.length ? Math.max(vy, vx / 1.34) : 100 })
+  const inicio = INICIO.replace(/@(EXTM|VISTA)\w+@/g, (m) => n3(lim[m]))
   return latin1((inicio + (o.length ? o.join('\n') + '\n' : '') + FIM).replace(/\n/g, '\r\n'))
 }
 
