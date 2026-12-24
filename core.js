@@ -156,6 +156,24 @@ export function andou(p, fuso) {
 // altura do tipo "600/12" ou "300/10,5"; sem ficha, 9 m
 export function alturaPoste(p) { const h = Number(/\/\s*(\d+(?:[.,]\d+)?)/.exec(p.poste ?? '')?.[1]?.replace(',', '.')); return h >= 5 && h <= 30 ? h : 9 }
 
+// poste que veio do projeto pronto: conf 'nao' = falta conferir no local; 'aqui' = conferido sem medir. Medido, vira poste comum.
+export const lugarTexto = (p, fuso) => (p.ajuste ? `ajustado no mapa, a ${andou(p, fuso).toFixed(0)} m do ${p.conf ? 'projeto' : 'GPS'}` : p.conf ? 'posição do projeto' : `erro ±${p.acc.toFixed(0)} m`) + (p.conf === 'nao' ? ', NÃO CONFERIDO no local' : p.conf ? ', conferido no local' : '')
+
+// ---------- Estrada e cerca ----------
+// guardadas na obra: { id, tipo: 'estrada' | 'cerca', pts: [[lon, lat]...], nome, piso: 'terra' | 'asfalto', largura }
+// largura quando ninguém informou: nos desenhos, terra tem 3,6 a 3,7 m entre as margens e asfalto tem 6 m
+export const LARGURA = { terra: 4, asfalto: 6 }
+export const largDe = (t) => (Number(t.largura) > 0 ? Number(t.largura) : LARGURA[t.piso] ?? LARGURA.terra)
+export const emMetros = (pts, fuso) => pts.map(([lon, lat]) => { const u = latLonParaUtm(lat, lon, fuso); return { x: u.e, y: u.n } })
+export const comprimento = (P) => P.reduce((t, p, i) => t + (i ? Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y) : 0), 0)
+// as duas margens de uma estrada a partir do eixo, em metros. Curva muito fechada não faz ponta comprida.
+export function margens(eixo, larg) {
+  const P = eixo.filter((p, i) => !i || Math.hypot(p.x - eixo[i - 1].x, p.y - eixo[i - 1].y) > 0.01); if (P.length < 2) return null
+  const N = P.slice(1).map((p, i) => { const dx = p.x - P[i].x, dy = p.y - P[i].y, l = Math.hypot(dx, dy); return { x: -dy / l, y: dx / l } })
+  const V = P.map((_, i) => { const a = N[i - 1] ?? N[0], b = N[i] ?? N.at(-1), x = a.x + b.x, y = a.y + b.y, l = Math.hypot(x, y); if (l < 1e-3) return a; const k = Math.min(2 / l, 2.5) / l; return { x: x * k, y: y * k } })
+  return [1, -1].map((s) => P.map((p, i) => ({ x: p.x + V[i].x * s * larg / 2, y: p.y + V[i].y * s * larg / 2 })))
+}
+
 // ---------- Conferência antes de enviar ----------
 export function pendencias(pontos, fuso, fotos) {
   const V = new Map(vaos(pontos, fuso).map((v) => [v.ate.id, v])), U = new Map(pontos.map((p) => [p.id, utmDe(p, fuso)]))
@@ -164,6 +182,7 @@ export function pendencias(pontos, fuso, fotos) {
     if (pontos.some((x) => x.id !== p.id && igual(x.num))) f.push('número repetido')
     const colado = pontos.find((x) => x.id !== p.id && x.criado <= p.criado && Math.hypot(U.get(x.id).e - U.get(p.id).e, U.get(x.id).n - U.get(p.id).n) < 3)
     if (colado) f.push(`está em cima do ${colado.num}`)
+    if (p.conf === 'nao') f.push('lugar do poste')
     if (p.acc > 10 && !p.ajuste) f.push(`GPS fraco (±${Math.ceil(p.acc)} m)`)
     if (v && p.deOk === false) f.push('confirmar de onde vem a rede')
     if (!limpo(p.poste)) f.push('tipo do poste')
@@ -185,7 +204,7 @@ export const faixaUtm = (lat) => 'CDEFGHJKLMNPQRSTUVWX'[Math.min(19, Math.max(0,
 export function textoTarja(lev, foto, p) {
   const pos = p ?? foto.pos, L = [[p?.num, foto.tipo].filter(Boolean).join(' ')], dois = (n) => String(n).padStart(2, '0')
   if (foto.quando) { const d = new Date(foto.quando); L.push(`${dois(d.getDate())}/${dois(d.getMonth() + 1)}/${d.getFullYear()} ${dois(d.getHours())}:${dois(d.getMinutes())}`) }
-  if (pos) { const u = latLonParaUtm(pos.lat, pos.lon, lev.fuso ?? undefined); L.push(`${u.fuso}${faixaUtm(pos.lat)} ${Math.round(u.e)} ${Math.round(u.n)}`, `SIRGAS 2000, ${p?.ajuste ? 'ajustado no mapa' : `±${Math.ceil(pos.acc)} m`}`) }
+  if (pos) { const u = latLonParaUtm(pos.lat, pos.lon, lev.fuso ?? undefined); L.push(`${u.fuso}${faixaUtm(pos.lat)} ${Math.round(u.e)} ${Math.round(u.n)}`, `SIRGAS 2000, ${p?.ajuste ? 'ajustado no mapa' : p?.conf ? 'posição do projeto' : `±${Math.ceil(pos.acc)} m`}`) }
   L.push(limpo(lev.municipio), /^\d[\d./-]{3,}$/.test(limpo(lev.nome)) ? `OS ${limpo(lev.nome)}` : `Obra: ${limpo(lev.nome)}`)
   return L.filter(Boolean)
 }
@@ -194,9 +213,10 @@ export function textoTarja(lev, foto, p) {
 export function gerarKml(lev, pontos) {
   const x = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]), c = (p) => `${p.lon.toFixed(7)},${p.lat.toFixed(7)}`
   return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${x(lev.nome)}</name>
-<Style id="mt"><LineStyle><color>ff2f3bd2</color><width>3</width></LineStyle></Style><Style id="bt"><LineStyle><color>ff2a8f3f</color><width>3</width></LineStyle></Style>
+<Style id="mt"><LineStyle><color>ff2f3bd2</color><width>3</width></LineStyle></Style><Style id="bt"><LineStyle><color>ff2a8f3f</color><width>3</width></LineStyle></Style><Style id="terra"><LineStyle><color>ff2f7fc8</color><width>5</width></LineStyle></Style><Style id="asfalto"><LineStyle><color>ff8a8078</color><width>5</width></LineStyle></Style><Style id="cerca"><LineStyle><color>ff505050</color><width>2</width></LineStyle></Style>
 ${pontos.map((p) => `<Placemark><name>${x(p.num)}</name><description>${x(linhasEtiqueta(p, lev.fuso, true).slice(0, -1).join('\n'))}</description><Point><coordinates>${c(p)}</coordinates></Point></Placemark>`).join('\n')}
 ${vaos(pontos, lev.fuso).map((v) => `<Placemark><name>${x(`${v.de.num}-${v.ate.num} ${cabosDoVao(v).join(' ')}`)}</name><styleUrl>#${redeDoVao(v).mt ? 'mt' : 'bt'}</styleUrl><LineString><coordinates>${c(v.de)} ${c(v.ate)}</coordinates></LineString></Placemark>`).join('\n')}
+${(lev.tracos ?? []).map((t) => `<Placemark><name>${x(t.nome || (t.tipo === 'cerca' ? 'Cerca' : 'Estrada'))}</name><styleUrl>#${t.tipo === 'cerca' ? 'cerca' : t.piso ?? 'terra'}</styleUrl><LineString><tessellate>1</tessellate><coordinates>${t.pts.map(([lon, lat]) => `${lon.toFixed(7)},${lat.toFixed(7)}`).join(' ')}</coordinates></LineString></Placemark>`).join('\n')}
 </Document></kml>`
 }
 
@@ -224,10 +244,13 @@ export function lerCopia(texto, existe) {
     for (const k of ['ip', 'ater', 'estai']) if (p[k] === true) o[k] = true
     if (p.sit && typeof p.sit === 'object') o.sit = Object.fromEntries(['trafo', 'chaves', 'ater', 'estai'].filter((k) => SIT.includes(p.sit[k])).map((k) => [k, p.sit[k]]))
     if (p.deOk === false) o.deOk = false
+    if (coord(p.projeto)) { o.projeto = { lat: p.projeto.lat, lon: p.projeto.lon }; if (['nao', 'aqui'].includes(p.conf)) o.conf = p.conf }
     if (coord(p.ajuste)) o.ajuste = { lat: p.ajuste.lat, lon: p.ajuste.lon, acc: num(p.ajuste.acc) && p.ajuste.acc >= 0 ? p.ajuste.acc : 99 }
     if (coord(p.desvio) && num(p.desvio.dist) && num(p.desvio.rumo)) o.desvio = { dist: p.desvio.dist, rumo: p.desvio.rumo, lat: p.desvio.lat, lon: p.desvio.lon }
     return o
   })
+  const tracos = (Array.isArray(d.lev.tracos) ? d.lev.tracos : []).slice(0, 500).filter((t) => t && ['estrada', 'cerca'].includes(t.tipo) && Array.isArray(t.pts)).map((t) => ({ id: crypto.randomUUID(), tipo: t.tipo, pts: t.pts.filter((q) => Array.isArray(q) && coord({ lon: q[0], lat: q[1] })).slice(0, 5000).map((q) => [q[0], q[1]]), ...(txt(t.nome, 40) && { nome: txt(t.nome, 40) }), ...(t.tipo === 'estrada' && { piso: um(t.piso, ['terra', 'asfalto'], 'terra'), ...(num(t.largura) && t.largura >= 1 && t.largura <= 60 && { largura: t.largura }) }) })).filter((t) => t.pts.length > 1)
+  if (tracos.length) lev.tracos = tracos
   const fotos = (Array.isArray(d.fotos) ? d.fotos : []).filter((f) => f && typeof f.arq === 'string').map((f) => ({ arq: f.arq, ponto: f.ponto === `obra:${d.lev.id}` ? `obra:${lev.id}` : ids.get(f.ponto), tipo: txt(f.tipo, 40), ...(num(f.quando) && { quando: f.quando }), ...(coord(f.pos) && { pos: { lat: f.pos.lat, lon: f.pos.lon, acc: num(f.pos.acc) ? f.pos.acc : 99 } }) })).filter((f) => f.ponto)
   return { lev, pontos, fotos, conflito }
 }
@@ -237,7 +260,7 @@ export function listaTexto(lev, pontos) {
   const v = new Map(vaos(pontos, lev.fuso).map((x) => [x.ate.id, x]))
   for (const p of pontos) {
     const u = utmDe(p, lev.fuso), x = v.get(p.id)
-    L.push(`${p.num}   E ${Math.round(u.e)}   N ${Math.round(u.n)}   (${p.ajuste ? `ajustado no mapa, a ${andou(p, lev.fuso).toFixed(0)} m do GPS` : `erro ±${p.acc.toFixed(0)} m`})`)
+    L.push(`${p.num}   E ${Math.round(u.e)}   N ${Math.round(u.n)}   (${lugarTexto(p, lev.fuso)})`)
     L.push(...linhasEtiqueta(p, lev.fuso, true).slice(0, -2).map((l) => `   ${l}`))
     if (x) L.push(`   Vão ${x.de.num}-${p.num}: ${x.trena ? `${String(x.trena).replace('.', ',')} m na trena` : `${x.gps.toFixed(0)} m pelo GPS`}${x.trena && cabosDoVao(x)[0].endsWith('m') ? '' : `, cabo ${cabosDoVao(x).filter((c) => !c.endsWith('GPS')).join(' ') || 'não informado'}`}`)
     L.push('')
@@ -258,18 +281,24 @@ function dentro(p, q, c) {
   }
   return t1 > t0 ? (t1 - t0) * Math.hypot(dx, dy) : 0
 }
-export function posicionar(postes, trechos, textosVao) {
+// fracos = margens de estrada e cercas: a etiqueta evita, mas pode passar por cima se for o melhor lugar
+export function posicionar(postes, trechos, textosVao, fracos = []) {
   const caixas = [...textosVao, ...postes.map((p) => ({ x0: p.x - 3, x1: p.x + 3, y0: p.y - 3.5, y1: p.y + 3.5 }))], setas = []
   return postes.map((p) => {
     const linhas = p.linhas.reduce((n, l) => n + Math.max(1, Math.ceil((l.length * LETRA) / LARG)), 0)
     let melhor = null
+    // só conta o que está ao alcance das posições testadas; o resto daria zero, e numa obra grande travava o celular
+    const Z = { x0: p.x - 80, x1: p.x + 80, y0: p.y - 48 - linhas * PASSO, y1: p.y + 50 }
+    const cx = caixas.filter((o) => o.x1 >= Z.x0 && o.x0 <= Z.x1 && o.y1 >= Z.y0 && o.y0 <= Z.y1), alcance = ({ a, b }) => (a.x > b.x ? a.x : b.x) >= Z.x0 && (a.x < b.x ? a.x : b.x) <= Z.x1 && (a.y > b.y ? a.y : b.y) >= Z.y0 && (a.y < b.y ? a.y : b.y) <= Z.y1
+    const tr = trechos.filter(alcance), se = setas.filter(alcance), fr = fracos.filter(alcance)
     for (const lado of [1, -1]) for (const dx of [10.6, 16, 24, 34, 46]) for (const dy of [0.3, 7, 14, 22, 32, 44, -7, -14, -22, -32, -44]) {
       const meio = { x: p.x + lado * dx, y: p.y + dy }, x0 = lado > 0 ? meio.x : meio.x - TRACO
       const c = { x0, x1: x0 + LARG, y1: meio.y + 2.72 + 0.4, y0: meio.y + 2.72 - linhas * PASSO }
       let nota = Math.hypot(dx, dy) * 0.6 + (lado < 0 ? 2 : 0)
-      for (const o of caixas) { nota += area(c, o) * 20; nota += dentro(p, meio, o) * (o.x0 < p.x && o.x1 > p.x && o.y0 < p.y && o.y1 > p.y ? 0 : 8) }
-      for (const t of trechos) nota += dentro(t.a, t.b, c) * 5
-      for (const t of setas) nota += dentro(t.a, t.b, c) * 8
+      for (const o of cx) { nota += area(c, o) * 20; nota += dentro(p, meio, o) * (o.x0 < p.x && o.x1 > p.x && o.y0 < p.y && o.y1 > p.y ? 0 : 8) }
+      for (const t of tr) nota += dentro(t.a, t.b, c) * 5
+      for (const t of fr) nota += dentro(t.a, t.b, c)
+      for (const t of se) nota += dentro(t.a, t.b, c) * 8
       if (!melhor || nota < melhor.nota) melhor = { nota, meio, c, fim: { x: meio.x + lado * TRACO, y: meio.y }, texto: { x: x0 + 1.27, y: meio.y + 2.72 } }
     }
     caixas.push(melhor.c); setas.push({ a: p, b: melhor.meio })
@@ -328,7 +357,23 @@ export function gerarDxf(lev, pontos) {
       textosVao.push({ x0: x - cx, x1: x + cx, y0: y - cy, y1: y + cy })
     })
   }
-  const lugar = posicionar(U.map((u, i) => ({ x: u.e, y: u.n, linhas: linhasEtiqueta(pontos[i], lev.fuso) })), trechos, textosVao)
+  // estrada: as duas margens na camada dela; cerca: uma linha com o tracejado ----x---- da camada, na escala dos desenhos
+  const fracos = [], soltos = []
+  for (const t of lev.tracos ?? []) {
+    const eixo = emMetros(t.pts, lev.fuso), cerca = t.tipo === 'cerca', cam = cerca ? 'CERCA' : t.piso === 'asfalto' ? 'Rodoviária' : 'ESTRADA', linhas = cerca ? [eixo] : margens(eixo, largDe(t)); if (!linhas) continue
+    for (const P of linhas) {
+      ent('LWPOLYLINE', cam, 'AcDbPolyline', ...(cerca ? [48, 12] : []), '|', 90, P.length, 70, cerca ? 128 : 0, 43, '0.0', ...P.flatMap((p) => [10, n3(p.x), 20, n3(p.y)]))
+      soltos.push(...P); for (let i = 1; i < P.length; i++) fracos.push({ a: P[i - 1], b: P[i] })
+    }
+    // o nome vai uma vez, no trecho mais perto da rede
+    if (t.nome) {
+      const m = eixo.slice(1).map((b, i) => ({ a: eixo[i], b, x: (eixo[i].x + b.x) / 2, y: (eixo[i].y + b.y) / 2 })).map((s) => ({ ...s, d: Math.min(...U.map((u) => Math.hypot(u.e - s.x, u.n - s.y))) })).sort((p, q) => p.d - q.d)[0]
+      let g = (Math.atan2(m.b.y - m.a.y, m.b.x - m.a.x) * 180) / Math.PI; if (g > 90.01) g -= 180; if (g <= -89.99) g += 180
+      const r = (g * Math.PI) / 180, f = cerca ? 1.9 : 0, x = m.x - Math.sin(r) * f, y = m.y + Math.cos(r) * f, w = (t.nome.length * LETRA) / 2, cx = Math.abs(Math.cos(r)) * w + 1, cy = Math.abs(Math.sin(r)) * w + 1
+      ent('MTEXT', cam, 'AcDbMText', '|', 10, n3(x), 20, n3(y), 30, '0.0', 40, H, 41, '0.0', 71, 5, 72, 5, 1, mtexto(t.nome), 7, 'ROMANS', 50, g.toFixed(4)); textosVao.push({ x0: x - cx, x1: x + cx, y0: y - cy, y1: y + cy })
+    }
+  }
+  const lugar = posicionar(U.map((u, i) => ({ x: u.e, y: u.n, linhas: linhasEtiqueta(pontos[i], lev.fuso) })), trechos, textosVao, fracos)
   const bloco = (nome, cam, u, ang = 0) => ent('INSERT', cam, 'AcDbBlockReference', '|', 2, nome, 10, n3(u.e), 20, n3(u.n), 30, '0.0', 50, ang.toFixed(4))
   pontos.forEach((p, i) => {
     const u = U[i], q = lugar[i], pst = poste.get(p.id), g = (pst.rede * 180) / Math.PI
@@ -352,6 +397,8 @@ export function gerarDxf(lev, pontos) {
   // vista ao abrir no CAD: centro do desenho e altura que cabe tudo (1,34 = largura/altura gravada no VPORT)
   const vx = lim['@EXTMAXX@'] - lim['@EXTMINX@'], vy = lim['@EXTMAXY@'] - lim['@EXTMINY@']
   Object.assign(lim, { '@VISTAX@': lim['@EXTMINX@'] + vx / 2, '@VISTAY@': lim['@EXTMINY@'] + vy / 2, '@VISTAH@': xs.length ? Math.max(vy, vx / 1.34) : 100 })
+  // a vista abre na rede; os limites do desenho contam também a estrada que segue adiante
+  if (xs.length) for (const p of soltos) { lim['@EXTMINX@'] = Math.min(lim['@EXTMINX@'], p.x - 10); lim['@EXTMAXX@'] = Math.max(lim['@EXTMAXX@'], p.x + 10); lim['@EXTMINY@'] = Math.min(lim['@EXTMINY@'], p.y - 10); lim['@EXTMAXY@'] = Math.max(lim['@EXTMAXY@'], p.y + 10) }
   const inicio = INICIO.replace(/@(EXTM|VISTA)\w+@/g, (m) => n3(lim[m]))
   return latin1((inicio + (o.length ? o.join('\n') + '\n' : '') + FIM).replace(/\n/g, '\r\n'))
 }
