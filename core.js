@@ -137,6 +137,25 @@ export function sugerirOrigem(pontos, novo, fuso) {
   return ult && ult.m <= l[0].m * 1.3 + 3 ? [ult, ...l.filter((x) => x !== ult)] : l
 }
 
+// ---------- Mapa: ligação e lugar ----------
+// deOk false = ligação sugerida pelo app e ainda não confirmada. Obra antiga não tem o campo e vale como certa.
+export function fechaCirculo(pontos, id, de) {
+  const por = new Map(pontos.map((p) => [p.id, p.de])), vistos = new Set()
+  for (let x = de; x && !vistos.has(x); x = por.get(x)) { if (x === id) return true; vistos.add(x) }
+  return false
+}
+// a trena é do par de postes: trocou o par, a medida não vale mais
+export const ligar = (p, de) => ({ ...p, de, deOk: true, vao: de === (p.de ?? '') ? p.vao ?? '' : '' })
+// guarda a primeira medida do GPS, mesmo que o poste seja mudado várias vezes
+export const mudarLugar = (p, { lat, lon }) => ({ ...p, lat, lon, ajuste: p.ajuste ?? { lat: p.lat, lon: p.lon, acc: p.acc } })
+export const voltarGps = (p) => ({ ...p, ...p.ajuste, ajuste: undefined })
+export function andou(p, fuso) {
+  if (!p.ajuste) return 0
+  const a = utmDe(p, fuso), b = utmDe(p.ajuste, fuso); return Math.hypot(a.e - b.e, a.n - b.n)
+}
+// altura do tipo "600/12" ou "300/10,5"; sem ficha, 9 m
+export function alturaPoste(p) { const h = Number(/\/\s*(\d+(?:[.,]\d+)?)/.exec(p.poste ?? '')?.[1]?.replace(',', '.')); return h >= 5 && h <= 30 ? h : 9 }
+
 // ---------- Conferência antes de enviar ----------
 export function pendencias(pontos, fuso, fotos) {
   const V = new Map(vaos(pontos, fuso).map((v) => [v.ate.id, v])), U = new Map(pontos.map((p) => [p.id, utmDe(p, fuso)]))
@@ -145,7 +164,8 @@ export function pendencias(pontos, fuso, fotos) {
     if (pontos.some((x) => x.id !== p.id && igual(x.num))) f.push('número repetido')
     const colado = pontos.find((x) => x.id !== p.id && x.criado <= p.criado && Math.hypot(U.get(x.id).e - U.get(p.id).e, U.get(x.id).n - U.get(p.id).n) < 3)
     if (colado) f.push(`está em cima do ${colado.num}`)
-    if (p.acc > 10) f.push(`GPS fraco (±${Math.ceil(p.acc)} m)`)
+    if (p.acc > 10 && !p.ajuste) f.push(`GPS fraco (±${Math.ceil(p.acc)} m)`)
+    if (v && p.deOk === false) f.push('confirmar de onde vem a rede')
     if (!limpo(p.poste)) f.push('tipo do poste')
     if (!p.rede) f.push('rede (MT ou BT)')
     if (temMT(p) && !p.mt?.length) f.push('estrutura de MT')
@@ -165,7 +185,7 @@ export const faixaUtm = (lat) => 'CDEFGHJKLMNPQRSTUVWX'[Math.min(19, Math.max(0,
 export function textoTarja(lev, foto, p) {
   const pos = p ?? foto.pos, L = [[p?.num, foto.tipo].filter(Boolean).join(' ')], dois = (n) => String(n).padStart(2, '0')
   if (foto.quando) { const d = new Date(foto.quando); L.push(`${dois(d.getDate())}/${dois(d.getMonth() + 1)}/${d.getFullYear()} ${dois(d.getHours())}:${dois(d.getMinutes())}`) }
-  if (pos) { const u = latLonParaUtm(pos.lat, pos.lon, lev.fuso ?? undefined); L.push(`${u.fuso}${faixaUtm(pos.lat)} ${Math.round(u.e)} ${Math.round(u.n)}`, `SIRGAS 2000, ±${Math.ceil(pos.acc)} m`) }
+  if (pos) { const u = latLonParaUtm(pos.lat, pos.lon, lev.fuso ?? undefined); L.push(`${u.fuso}${faixaUtm(pos.lat)} ${Math.round(u.e)} ${Math.round(u.n)}`, `SIRGAS 2000, ${p?.ajuste ? 'ajustado no mapa' : `±${Math.ceil(pos.acc)} m`}`) }
   L.push(limpo(lev.municipio), /^\d[\d./-]{3,}$/.test(limpo(lev.nome)) ? `OS ${limpo(lev.nome)}` : `Obra: ${limpo(lev.nome)}`)
   return L.filter(Boolean)
 }
@@ -203,6 +223,8 @@ export function lerCopia(texto, existe) {
     for (const [k, l] of [['rede', ['BT', 'MT', 'MT+BT']], ['trafo', ['nao', 'sim']], ['trafoTipo', ['mono', 'tri']]]) if (l.includes(p[k])) o[k] = p[k]
     for (const k of ['ip', 'ater', 'estai']) if (p[k] === true) o[k] = true
     if (p.sit && typeof p.sit === 'object') o.sit = Object.fromEntries(['trafo', 'chaves', 'ater', 'estai'].filter((k) => SIT.includes(p.sit[k])).map((k) => [k, p.sit[k]]))
+    if (p.deOk === false) o.deOk = false
+    if (coord(p.ajuste)) o.ajuste = { lat: p.ajuste.lat, lon: p.ajuste.lon, acc: num(p.ajuste.acc) && p.ajuste.acc >= 0 ? p.ajuste.acc : 99 }
     if (coord(p.desvio) && num(p.desvio.dist) && num(p.desvio.rumo)) o.desvio = { dist: p.desvio.dist, rumo: p.desvio.rumo, lat: p.desvio.lat, lon: p.desvio.lon }
     return o
   })
@@ -215,7 +237,7 @@ export function listaTexto(lev, pontos) {
   const v = new Map(vaos(pontos, lev.fuso).map((x) => [x.ate.id, x]))
   for (const p of pontos) {
     const u = utmDe(p, lev.fuso), x = v.get(p.id)
-    L.push(`${p.num}   E ${Math.round(u.e)}   N ${Math.round(u.n)}   (erro ±${p.acc.toFixed(0)} m)`)
+    L.push(`${p.num}   E ${Math.round(u.e)}   N ${Math.round(u.n)}   (${p.ajuste ? `ajustado no mapa, a ${andou(p, lev.fuso).toFixed(0)} m do GPS` : `erro ±${p.acc.toFixed(0)} m`})`)
     L.push(...linhasEtiqueta(p, lev.fuso, true).slice(0, -2).map((l) => `   ${l}`))
     if (x) L.push(`   Vão ${x.de.num}-${p.num}: ${x.trena ? `${String(x.trena).replace('.', ',')} m na trena` : `${x.gps.toFixed(0)} m pelo GPS`}${x.trena && cabosDoVao(x)[0].endsWith('m') ? '' : `, cabo ${cabosDoVao(x).filter((c) => !c.endsWith('GPS')).join(' ') || 'não informado'}`}`)
     L.push('')

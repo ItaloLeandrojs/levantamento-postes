@@ -1,4 +1,4 @@
-import { mediaGps, nivel, utmDe, fusoDe, latLonParaUtm, temMT, temBT, linhasEtiqueta, redeDoVao, vaos, listaTexto, gerarDxf, gerarZip, lerZip, lerItem, PREFIXO, sugerirOrigem, pendencias, textoTarja, gerarKml, copiaJson, lerCopia, ARQ_COPIA, deslocar, declinacao, mediaRumo } from './core.js'
+import { mediaGps, nivel, utmDe, fusoDe, latLonParaUtm, temMT, temBT, linhasEtiqueta, redeDoVao, vaos, listaTexto, gerarDxf, gerarZip, lerZip, lerItem, PREFIXO, sugerirOrigem, pendencias, textoTarja, gerarKml, copiaJson, lerCopia, ARQ_COPIA, deslocar, declinacao, mediaRumo, fechaCirculo, ligar, mudarLugar, voltarGps, andou } from './core.js'
 
 const $ = (s, r = document) => r.querySelector(s)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
@@ -103,12 +103,13 @@ let vez = 0
 async function abrir() {
   const minha = ++vez
   document.querySelectorAll('dialog').forEach((d) => d.close())
+  fecharMapa?.(); fecharMapa = null
   gps.leituras = null; gps.ouvir = null; telaAcesa?.release?.(); telaAcesa = null
   tela.onclick = tela.onchange = tela.oninput = null
   const [, r, id, extra] = location.hash.split('/')
   const usaGps = r === 'l' || r === 'm' || r === 'f'
   usaGps ? ligarGps() : desligarGps()
-  const f = { l: telaLev, m: telaMedir, p: telaFicha, c: telaCroqui, f: telaFotos }[r] ?? telaInicio
+  const f = { l: telaLev, m: telaMedir, p: telaFicha, c: telaMapa, v: telaOrigem, f: telaFotos }[r] ?? telaInicio
   await f(() => minha === vez, id, extra)
   if (minha === vez) { window.scrollTo(0, 0); mostrarNova() }
 }
@@ -159,9 +160,10 @@ async function importar(arq) {
 }
 
 // ---------- Levantamento: lista ----------
-const abas = (id, qual) => `<nav class="abas"><button data-ir="#/l/${id}" class="${qual === 'l' ? 'cheio' : ''}">Lista</button><button data-ir="#/c/${id}" class="${qual === 'c' ? 'cheio' : ''}">Croqui</button><button data-ir="#/f/${id}" class="${qual === 'f' ? 'cheio' : ''}">Fotos</button></nav>`
+const abas = (id, qual) => `<nav class="abas"><button data-ir="#/l/${id}" class="${qual === 'l' ? 'cheio' : ''}">Lista</button><button data-ir="#/c/${id}" class="${qual === 'c' ? 'cheio' : ''}">Mapa</button><button data-ir="#/f/${id}" class="${qual === 'f' ? 'cheio' : ''}">Fotos</button></nav>`
 const EN = (u) => `<span class="coord"><span>E ${Math.round(u.e)}</span><span>N ${Math.round(u.n)}</span></span>`
 
+const selo = (p) => (p.ajuste ? '<span class="dica medio">Mudado no mapa</span>' : `<span class="dica ${nivel(p.acc)}">±${Math.ceil(p.acc)} m</span>`)
 const resumo = (f, n = 4) => f.slice(0, n).join(', ') + (f.length > n ? ` e mais ${f.length - n}` : '')
 
 async function telaLev(vale, id) {
@@ -173,7 +175,7 @@ async function telaLev(vale, id) {
   cab(lev.nome, '#/', true)
   tela.innerHTML = `${abas(id, 'l')}
     ${ps.length ? `<button data-a="zip" class="larga" style="margin-top:12px">Compartilhar ZIP</button><p class="dica ${mudou(lev, ps) ? 'medio' : 'bom'}" style="margin-top:8px">${!lev.enviado ? 'Ainda não foi enviado.' : mudou(lev, ps) ? `Mudou depois do último ZIP (${quando}). Envie de novo.` : `Último ZIP em ${quando}. Nada mudou depois.`}</p><p class="dica" style="margin-top:8px">${pend.length ? `${pend.length} de ${ps.length} com algo faltando. ` : 'Todos completos. '}UTM SIRGAS 2000, fuso ${lev.fuso}</p><ul class="lista">${ps.map((p) => `
-      <li><a href="#/p/${p.id}"><span class="linha"><b>${esc(p.num)}</b><span class="dica ${nivel(p.acc)}">±${Math.ceil(p.acc)} m</span></span>
+      <li><a href="#/p/${p.id}"><span class="linha"><b>${esc(p.num)}</b>${selo(p)}</span>
       ${EN(utmDe(p, lev.fuso))}<span class="dica">${esc(linhasEtiqueta(p, lev.fuso, true).slice(0, -2).join('  ')) }</span>${falta.has(p.id) ? `<span class="dica medio falta">Falta conferir: ${esc(resumo(falta.get(p.id)))}</span>` : ''}</a></li>`).join('')}</ul>
       <div class="acoes"><button data-a="dxf">Baixar só o DXF</button><button data-a="lista">Enviar lista de coordenadas</button><button data-a="editar">Mudar nome ou município</button><button data-a="del" class="perigo">Apagar levantamento</button></div>`
     : `<p style="margin:28px 0">Nenhum poste ainda. Fique ao lado do primeiro poste e toque em <b>Marcar poste</b>.</p><button data-a="editar" class="larga" style="margin-bottom:10px">Mudar nome ou município</button><button data-a="del" class="perigo">Apagar levantamento</button>`}
@@ -244,50 +246,166 @@ function baixar(partes, nome, type) {
 }
 async function apagarPonto(id) { for (const f of await todos('fotos', 'ponto', id)) await apagar('fotos', f.id); await apagar('pontos', id) }
 
-// ---------- Croqui ----------
-let zoom = 1
-async function telaCroqui(vale, id, escolhendo) {
-  const lev = await ler('lev', id); if (!vale()) return
-  if (!lev) return ir('#/', true)
-  const ps = await pontosDe(id); if (!vale()) return
-  const alvo = escolhendo && ps.find((p) => p.id === escolhendo)
-  cab(alvo ? `De onde vem o ${alvo.num}?` : lev.nome, alvo ? `#/p/${alvo.id}` : '#/')
-  if (!ps.length) { tela.innerHTML = `${abas(id, 'c')}<p style="margin-top:28px">O croqui aparece depois do primeiro poste.</p>`; tela.onclick = (e) => e.target.dataset.ir && ir(e.target.dataset.ir, true); return }
-  tela.innerHTML = `${alvo ? `<p>Toque no poste de onde a rede chega no <b>${esc(alvo.num)}</b>.</p>` : abas(id, 'c')}<div class="croqui" id="quadro"></div>
-    <div class="tres"><button data-z="0.7" aria-label="Diminuir">−</button><button data-z="0">Ver tudo</button><button data-z="1.45" aria-label="Aumentar">+</button></div>
-    <p class="dica" style="margin-top:10px">Norte para cima. Linha vermelha: tem MT. Linha verde: só BT. ${alvo ? '' : 'Toque no poste para abrir a ficha.'}</p>
-    <ul class="lista">${(alvo ? [] : ps).map((p) => `<li><a href="#/p/${p.id}"><b>${esc(p.num)}</b>${EN(utmDe(p, lev.fuso))}</a></li>`).join('')}</ul>`
-  zoom = 1
-  const quadro = $('#quadro')
-  const desenhar = () => { quadro.innerHTML = svgCroqui(lev, ps, quadro.clientWidth, quadro.clientHeight, zoom, alvo?.id) }
-  desenhar()
-  tela.onclick = async (e) => {
-    const b = e.target.closest('button'); if (b?.dataset.ir) return ir(b.dataset.ir, true)
-    if (b?.dataset.z) {
-      const f = Number(b.dataset.z), antes = zoom, cx = quadro.scrollLeft + quadro.clientWidth / 2, cy = quadro.scrollTop + quadro.clientHeight / 2
+// ---------- Desenho (SVG): pergunta de onde vem a rede, e o mapa em celular sem 3D ----------
+const naoFecha = (x, p) => `O ${x.num} já recebe a rede do ${p.num}. Toque em outro.`
+// desenho com zoom; devolve a função que desenha de novo
+function quadroSvg(quadro, lev, op = {}) {
+  let zoom = 1, ps = [], marcado
+  const desenhar = () => { quadro.innerHTML = ps.length ? svgCroqui(lev, ps, quadro.clientWidth, quadro.clientHeight, zoom, marcado, op.limpo) : '' }
+  return {
+    dados(novos, id) { ps = novos; marcado = id; desenhar() },
+    zoom(f) {
+      const antes = zoom, cx = quadro.scrollLeft + quadro.clientWidth / 2, cy = quadro.scrollTop + quadro.clientHeight / 2
       zoom = f ? Math.min(12, Math.max(1, zoom * f)) : 1; desenhar()
       quadro.scrollLeft = (cx * zoom) / antes - quadro.clientWidth / 2; quadro.scrollTop = (cy * zoom) / antes - quadro.clientHeight / 2
-    }
-    const g = e.target.closest('[data-p]'); if (!g) return
-    if (!alvo) return ir(`#/p/${g.dataset.p}`)
-    const x = ps.find((p) => p.id === g.dataset.p)
-    if (x.id === alvo.id) return avisar(`Este é o próprio ${alvo.num}. Toque em outro.`)
-    if (x.de === alvo.id) return avisar(`O ${x.num} já está ligado no ${alvo.num}. Toque em outro.`)
-    await gravar('pontos', { ...alvo, de: x.id, mexido: Date.now() }); ir(`#/p/${alvo.id}`, true)
+    },
   }
 }
-function svgCroqui(lev, ps, larg, alt, z, marcado) {
+const botoesZoom = '<div class="tres"><button data-z="0.7" aria-label="Diminuir">−</button><button data-z="0">Ver tudo</button><button data-z="1.45" aria-label="Aumentar">+</button></div>'
+
+// ---------- De onde vem a rede ----------
+async function telaOrigem(vale, id, ponto) {
+  const lev = await ler('lev', id), ps = lev ? await pontosDe(id) : []; if (!vale()) return
+  const p = ps.find((x) => x.id === ponto); if (!p) return ir(`#/l/${id}`, true)
+  const outros = ps.filter((x) => x.id !== ponto), livres = outros.filter((x) => !fechaCirculo(ps, ponto, x.id)), num = (x) => ps.find((y) => y.id === x)?.num
+  if (!livres.length) return ir(`#/p/${ponto}`, true)
+  // mostra os 8 mais perto, para o desenho não ficar miúdo em obra grande
+  const perto = sugerirOrigem(outros, p, lev.fuso).sort((a, b) => a.m - b.m).map((x) => x.p)
+  let escolha = num(p.de) ? p.de : p.deOk ? '' : sugerirOrigem(livres, p, lev.fuso)[0].p.id, todosVer = outros.length <= 8
+  cab(`Rede do ${p.num}`, `#/p/${ponto}`)
+  tela.innerHTML = `<h2 id="pergunta" aria-live="polite"></h2><p class="dica" style="margin-top:4px">Errado? Toque no poste certo. A linha tracejada é a que você está escolhendo.</p>
+    <div class="croqui baixo" id="quadro"></div>${botoesZoom}
+    <div class="acoes" style="margin-top:12px">${todosVer ? '' : '<button data-a="todos">Mostrar todos os postes</button>'}<button data-a="nenhum">Não liga em nenhum poste</button></div>
+    <div class="rodape"><button class="forte" data-a="certo"></button></div>`
+  const q = quadroSvg($('#quadro'), lev, { limpo: true })
+  const pintar = () => {
+    const vistos = new Set([ponto, escolha, ...(todosVer ? outros : perto.slice(0, 8)).map((x) => x.id)])
+    q.dados(ps.filter((x) => vistos.has(x.id)).map((x) => (x.id === ponto ? { ...x, de: escolha, vao: escolha === p.de ? x.vao : '', deOk: false } : x)), ponto)
+    $('#pergunta').textContent = escolha ? `A rede do ${p.num} vem do ${num(escolha)}?` : `O ${p.num} não liga em nenhum poste.`
+    $('[data-a=certo]').textContent = escolha ? `Vem do ${num(escolha)}, certo` : 'Certo'
+  }
+  pintar()
+  tela.onclick = async (e) => {
+    const b = e.target.closest('button'), g = e.target.closest('[data-p]')
+    if (b?.dataset.z) return q.zoom(Number(b.dataset.z))
+    if (b?.dataset.a === 'todos') { todosVer = true; b.remove(); return pintar() }
+    if (b?.dataset.a) {
+      const de = b.dataset.a === 'nenhum' ? '' : escolha
+      if (p.vao && de !== (p.de ?? '')) avisar('A medida da trena era do outro vão e foi apagada. Meça de novo.')
+      await gravar('pontos', { ...ligar(p, de), mexido: Date.now() }); return ir(`#/p/${ponto}`, true)
+    }
+    if (!g) return
+    const x = ps.find((y) => y.id === g.dataset.p)
+    if (x.id === ponto) return avisar(`Este é o próprio ${p.num}. Toque em outro.`)
+    if (!livres.includes(x)) return avisar(naoFecha(x, p))
+    escolha = x.id; pintar()
+  }
+}
+
+// ---------- Mapa ----------
+let fecharMapa = null
+async function telaMapa(vale, id, abrirNo) {
+  const lev = await ler('lev', id); if (!vale()) return
+  if (!lev) return ir('#/', true)
+  let ps = await pontosDe(id); if (!vale()) return
+  cab(lev.nome, '#/')
+  tela.onclick = (e) => { const b = e.target.closest('[data-ir]'); if (b) ir(b.dataset.ir, true) }
+  if (!ps.length) { tela.innerHTML = `${abas(id, 'c')}<p style="margin-top:28px">O mapa aparece depois do primeiro poste.</p>`; return }
+  tela.innerHTML = `${abas(id, 'c')}<div id="botoes" style="margin-top:10px;min-height:48px"></div><div class="moldura"><div class="mapa" id="quadro"></div><button data-a="desfazer" class="desfaz" hidden></button></div><p class="dica" id="fundo" aria-live="polite">Abrindo o mapa...</p>
+    <p class="dica" style="margin-top:10px">Toque no poste para conferir ou corrigir. Linha vermelha: tem MT. Linha verde: só BT. Tracejada: falta confirmar de onde vem.</p>
+    <p class="dica" id="credito"></p><ul class="lista" id="coords"></ul><div class="cartao" id="cartao" hidden></div>`
+  const quadro = $('#quadro'), cartao = $('#cartao'), fundo = $('#fundo'), achar = (x) => ps.find((p) => p.id === x)
+  // modo: '' vendo, 'ligar' escolhendo o poste de origem, 'mover' arrastando
+  let sel = achar(abrirNo) ? abrirNo : null, modo = '', lugar = null, ultimo = null, mapa
+  const tocou = async (x) => {
+    if (modo === 'mover') return
+    if (modo !== 'ligar') { sel = x; return pintar() }
+    const p = achar(sel), de = achar(x); if (!de) return
+    if (de === p) return avisar(`Este é o próprio ${p.num}. Toque em outro.`)
+    if (fechaCirculo(ps, p.id, de.id)) return avisar(naoFecha(de, p))
+    await mudar(ligar(p, de.id), ['de', 'deOk', 'vao'], `Ligação do ${p.num}`)
+  }
+  let foto = null
+  const aoSatelite = (sim) => { if (!vale() || foto === sim) return; foto = sim; fundo.textContent = sim ? 'Gire e incline com dois dedos. A foto de satélite pode estar alguns metros fora do lugar.' : 'Sem internet para a foto de satélite. Os postes e a rede continuam certos.' }
+  try { const M = await import('./mapa.js'); $('#credito').textContent = M.CREDITO; mapa = await M.criarMapa(quadro, { pontos: ps, fuso: lev.fuso, aoTocar: tocou, aoSatelite }) }
+  catch (e) {
+    if (!vale()) return
+    console.info('Mapa simples:', e.message); $('#credito').remove(); quadro.className = 'croqui'; quadro.innerHTML = ''; mapa = { ...quadroSvg(quadro, lev), mostrar() {}, soltar() {}, fechar() {} }
+    fundo.textContent = 'Este celular não abre o mapa com satélite. Este é o desenho dos postes.'
+  }
+  if (!vale()) return mapa.fechar()
+  fecharMapa = mapa.fechar
+  $('#botoes').innerHTML = mapa.verTudo ? '<div class="tres"><button data-a="tudo">Ver tudo</button><button data-a="eu">Onde estou</button><button data-a="3d" aria-pressed="false">3D</button></div>' : botoesZoom
+  if (mapa.verTudo && foto === null) fundo.textContent = navigator.onLine ? 'Carregando a foto de satélite...' : ''
+  if (!navigator.onLine && mapa.verTudo) aoSatelite(false)
+
+  function pintarCartao() {
+    const p = achar(sel); cartao.hidden = !p; if (!p) return
+    window.scrollTo(0, 0) // o mapa inteiro à vista enquanto o cartão está aberto
+    const v = vaos(ps, lev.fuso).find((x) => x.ate.id === sel), metros = v && (v.trena ? `${String(v.trena).replace('.', ',')} m na trena` : `${v.gps.toFixed(0)} m`), m = andou(lugar ? { ...mudarLugar(p, lugar) } : p, lev.fuso)
+    cartao.innerHTML = modo === 'ligar' ? `<h2>De onde vem a rede do ${esc(p.num)}?</h2><p class="dica">Toque no poste certo no mapa.</p><div class="dois"><button data-a="solto">Não liga em nenhum</button><button data-a="cancelar">Cancelar</button></div>`
+      : modo === 'mover' ? `<h2>Arraste o ${esc(p.num)} pela bolinha laranja</h2><p class="dica" id="andou">${m ? `A ${m.toFixed(0)} m da medida do GPS.` : 'Na dúvida, deixe como o GPS mediu.'}</p><div class="dois"><button data-a="cancelar">Cancelar</button><button class="forte" data-a="aqui" ${lugar ? '' : 'disabled'}>Salvar aqui</button></div>`
+      : `<div class="linha"><h2>${esc(p.num)}${p.poste ? `, ${esc(p.poste)}` : ''}</h2><button data-a="fechar" class="xis" aria-label="Fechar">✕</button></div>
+        <p>${v ? `Vem do <b>${esc(v.de.num)}</b>, ${metros}` : 'Não vem de nenhum poste'}${p.ajuste ? `. Mudado no mapa, a ${m.toFixed(0)} m do GPS` : ''}</p>
+        ${v && p.deOk === false ? `<button class="forte larga" data-a="confirma">Vem do ${esc(v.de.num)}, certo</button>` : ''}
+        <div class="dois">${ps.length > 1 ? '<button data-a="ligar">Trocar ligação</button>' : ''}${mapa.arrastar ? '<button data-a="mover">Mudar de lugar</button>' : ''}<a class="botao" href="#/p/${p.id}">Abrir ficha</a>${p.ajuste ? '<button data-a="gps">Voltar ao GPS</button>' : `<a class="botao" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${p.lat.toFixed(7)},${p.lon.toFixed(7)}">Google Maps</a>`}</div>`
+    mapa.mostrar(p, Math.max(0, quadro.getBoundingClientRect().bottom - cartao.getBoundingClientRect().top))
+  }
+  function pintar() {
+    mapa.dados(ps, sel); pintarCartao()
+    const d = $('[data-a=desfazer]'); d.hidden = !ultimo; if (ultimo) d.textContent = `Desfazer: ${ultimo.nome}`
+    $('#coords').innerHTML = ps.map((p) => `<li><a href="#/p/${p.id}"><span class="linha"><b>${esc(p.num)}</b>${selo(p)}</span>${EN(utmDe(p, lev.fuso))}</a></li>`).join('')
+  }
+  const sair = () => { modo = ''; lugar = null; mapa.soltar() }
+  async function mudar(novo, campos, nome) {
+    const antes = achar(novo.id), trena = antes.vao && !novo.vao; novo = { ...novo, mexido: Date.now() }
+    await gravar('pontos', novo); if (!vale()) return
+    ultimo = { id: novo.id, nome, campos: Object.fromEntries(campos.map((k) => [k, antes[k]])) }
+    ps = ps.map((p) => (p.id === novo.id ? novo : p)); sair(); pintar()
+    if (trena) avisar('A medida da trena era do outro vão e foi apagada. Meça de novo.')
+  }
+  tela.onclick = async (e) => {
+    const g = e.target.closest('[data-p]'); if (g) return tocou(g.dataset.p)
+    const b = e.target.closest('button'); if (!b) return
+    if (b.dataset.ir) return ir(b.dataset.ir, true)
+    if (b.dataset.z) return mapa.zoom(Number(b.dataset.z))
+    const a = b.dataset.a, p = achar(sel)
+    if (a === 'tudo') mapa.verTudo()
+    if (a === '3d') { const l = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', l); b.textContent = l ? 'De cima' : '3D'; mapa.tresD(l) }
+    if (a === 'eu') {
+      let foi = false; ligarGps(); if (!gps.ultima && !gps.erro) avisar('Buscando o GPS...')
+      gps.ouvir = () => { if (!vale()) return; if (gps.erro) return avisar(gps.erro); mapa.euAqui(gps.ultima, !foi); if (!foi) avisar(`Você é a bolinha azul (±${Math.ceil(gps.ultima.acc)} m).`); foi = true }
+      if (gps.ultima || gps.erro) gps.ouvir()
+    }
+    if (a === 'desfazer') { const u = ultimo, x = achar(u.id); ultimo = null; const novo = { ...x, ...u.campos, mexido: Date.now() }; await gravar('pontos', novo); if (!vale()) return; ps = ps.map((y) => (y.id === x.id ? novo : y)); sair(); pintar(); return avisar('Desfeito.') }
+    if (!p) return
+    if (a === 'fechar') { sel = null; pintar() }
+    if (a === 'cancelar') { sair(); pintar() }
+    if (a === 'ligar') { modo = 'ligar'; pintarCartao() }
+    if (a === 'mover') {
+      modo = 'mover'; pintarCartao()
+      mapa.arrastar(p, (l) => { if (!vale() || modo !== 'mover') return; lugar = l; const n = mudarLugar(p, l); mapa.dados(ps.map((x) => (x.id === p.id ? n : x)), sel); $('#andou').textContent = `A ${andou(n, lev.fuso).toFixed(0)} m da medida do GPS.`; $('[data-a=aqui]').disabled = false })
+    }
+    if (a === 'aqui' && lugar) await mudar(mudarLugar(p, lugar), ['lat', 'lon', 'ajuste'], `Lugar do ${p.num}`)
+    if (a === 'gps') await mudar(voltarGps(p), ['lat', 'lon', 'ajuste'], `Volta do ${p.num} ao GPS`)
+    if (a === 'confirma') await mudar(ligar(p, p.de), ['de', 'deOk', 'vao'], `Confirmação do ${p.num}`)
+    if (a === 'solto') await mudar(ligar(p, ''), ['de', 'deOk', 'vao'], `Ligação do ${p.num}`)
+  }
+  pintar()
+}
+function svgCroqui(lev, ps, larg, alt, z, marcado, limpo) {
   const U = new Map(ps.map((p) => [p.id, utmDe(p, lev.fuso)])), u = [...U.values()]
   const e0 = Math.min(...u.map((a) => a.e)), e1 = Math.max(...u.map((a) => a.e)), n0 = Math.min(...u.map((a) => a.n)), n1 = Math.max(...u.map((a) => a.n))
-  const W = larg * z, H = alt * z, me = 26, md = 118, mv = 62
+  const W = larg * z, H = alt * z, me = limpo ? 40 : 26, md = limpo ? 40 : 118, mv = limpo ? 48 : 62
   const k = Math.min((W - me - md) / Math.max(e1 - e0, 20), (H - 2 * mv) / Math.max(n1 - n0, 20))
-  const X = (a) => me + (a.e - e0) * k, Y = (a) => H - mv - (a.n - n0) * k
+  const sx = (W - me - md - (e1 - e0) * k) / 2, sy = (H - 2 * mv - (n1 - n0) * k) / 2, X = (a) => me + sx + (a.e - e0) * k, Y = (a) => H - mv - sy - (a.n - n0) * k
   const passo = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000].find((m) => m * k > 50) ?? 10000
+  const empe = (v) => limpo && Math.abs(v.a.e - v.b.e) < Math.abs(v.a.n - v.b.n) // vão em pé: metragem ao lado
   const halo = 'paint-order="stroke" stroke="#fff" stroke-width="4" stroke-linejoin="round"'
   return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="system-ui,Roboto,sans-serif" fill="#17181a" role="img" aria-label="Croqui com ${ps.length} postes">
-    ${vaos(ps, lev.fuso).map((v) => `<line x1="${X(v.a)}" y1="${Y(v.a)}" x2="${X(v.b)}" y2="${Y(v.b)}" stroke="${redeDoVao(v).mt ? '#d23b2f' : '#3f8f2a'}" stroke-width="2.5"/><text x="${(X(v.a) + X(v.b)) / 2}" y="${(Y(v.a) + Y(v.b)) / 2 - 5}" font-size="13" text-anchor="middle" ${halo}>${v.trena ? `${String(v.trena).replace('.', ',')} m` : `~${v.gps.toFixed(0)} m`}</text>`).join('')}
+    ${vaos(ps, lev.fuso).map((v) => `<line x1="${X(v.a)}" y1="${Y(v.a)}" x2="${X(v.b)}" y2="${Y(v.b)}" stroke="${redeDoVao(v).mt ? '#d23b2f' : '#3f8f2a'}" stroke-width="2.5"${v.ate.deOk === false ? ' stroke-dasharray="7 6"' : ''}/><text x="${(X(v.a) + X(v.b)) / 2 + (empe(v) ? 9 : 0)}" y="${(Y(v.a) + Y(v.b)) / 2 + (empe(v) ? 4 : limpo ? 18 : -5)}" font-size="13" text-anchor="${empe(v) ? 'start' : 'middle'}" ${halo}>${v.trena ? `${String(v.trena).replace('.', ',')} m` : `~${v.gps.toFixed(0)} m`}</text>`).join('')}
     ${ps.map((p) => { const a = U.get(p.id), x = X(a), y = Y(a); return `<g data-p="${p.id}"><circle cx="${x}" cy="${y}" r="24" fill="${p.id === marcado ? '#f6d9c2' : 'transparent'}"/><rect x="${x - 7}" y="${y - 5}" width="14" height="10" fill="${p.situacao === 'novo' ? '#fff' : '#17181a'}" stroke="#17181a" stroke-width="2"/>
-      <text x="${x + 13}" y="${y - 9}" font-size="16" font-weight="800" ${halo}>${esc(p.num)}</text><text x="${x + 13}" y="${y + 19}" font-size="12" ${halo}>E ${Math.round(a.e)}</text><text x="${x + 13}" y="${y + 33}" font-size="12" ${halo}>N ${Math.round(a.n)}</text></g>` }).join('')}
+      <text x="${limpo ? x : x + 13}" y="${limpo ? y - 12 : y - 9}" text-anchor="${limpo ? 'middle' : 'start'}" font-size="16" font-weight="800" ${halo}>${esc(p.num)}</text>${limpo ? '' : `<text x="${x + 13}" y="${y + 19}" font-size="12" ${halo}>E ${Math.round(a.e)}</text><text x="${x + 13}" y="${y + 33}" font-size="12" ${halo}>N ${Math.round(a.n)}</text>`}</g>` }).join('')}
     <path d="M${W - 24} 38V14m-6 9 6-10 6 10" fill="none" stroke="#17181a" stroke-width="2"/><text x="${W - 24}" y="54" font-size="14" font-weight="700" text-anchor="middle">N</text>
     <path d="M14 ${H - 16}v5h${passo * k}v-5" fill="none" stroke="#17181a" stroke-width="2"/><text x="${18 + passo * k}" y="${H - 10}" font-size="12">${passo} m</text></svg>`
 }
@@ -358,11 +476,12 @@ async function telaMedir(vale, id, refazer) {
     salvando = true; $('#salvar').disabled = true
     try {
       if (!lev.fuso) { lev.fuso = fusoDe(m.lon); await mudarLev(id, { fuso: lev.fuso }) }
-      const agora = Date.now(), pos = { lat: m.lat, lon: m.lon, acc: m.acc, leituras: m.usadas, medido: agora, mexido: agora, desvio: undefined }
+      const agora = Date.now(), pos = { lat: m.lat, lon: m.lon, acc: m.acc, leituras: m.usadas, medido: agora, mexido: agora, desvio: undefined, ajuste: undefined }
       // 10 graus de erro na bússola dão uns 18% da distância
       if (lg) Object.assign(pos, deslocar(m.lat, m.lon, lg.dist, lg.rumo), { acc: Math.hypot(m.acc, lg.dist * 0.18), desvio: { ...lg, lat: m.lat, lon: m.lon } })
-      const p = antigo ? { ...antigo, ...pos } : { id: crypto.randomUUID(), lev: id, num, criado: Date.now(), situacao: 'existente', de: sugerirOrigem(ps, pos, lev.fuso)[0]?.p.id ?? '', mt: [], bt: [], ...pos }
-      await gravar('pontos', p); ir(`#/p/${p.id}`, true)
+      const sug = antigo ? '' : sugerirOrigem(ps, pos, lev.fuso)[0]?.p.id ?? ''
+      const p = antigo ? { ...antigo, ...pos } : { id: crypto.randomUUID(), lev: id, num, criado: Date.now(), situacao: 'existente', de: sug, ...(sug && { deOk: false }), mt: [], bt: [], ...pos }
+      await gravar('pontos', p); ir(sug ? `#/v/${id}/${p.id}` : `#/p/${p.id}`, true)
     } finally { salvando = false }
   }
 }
@@ -385,12 +504,12 @@ async function telaFicha(vale, id) {
   const p = await ler('pontos', id); if (!vale()) return
   if (!p) return ir('#/', true)
   const lev = await ler('lev', p.lev), ps = await pontosDe(p.lev); if (!vale()) return
-  const outros = ps.filter((x) => x.id !== id), ant = outros.filter((x) => x.criado < p.criado).at(-1), perto = sugerirOrigem(outros, p, lev.fuso).sort((a, b) => a.m - b.m).filter((x) => x.p.de !== id || x.p.id === p.de)
+  const outros = ps.filter((x) => x.id !== id), ant = outros.filter((x) => x.criado < p.criado).at(-1), perto = sugerirOrigem(outros, p, lev.fuso).sort((a, b) => a.m - b.m).filter((x) => !fechaCirculo(ps, id, x.p.id) || x.p.id === p.de)
   const kvas = () => opt([['', 'Escolha'], ...(KVA[p.trafoTipo] ?? []).map((k) => [k, `${k} kVA`])], p.kva)
   cab(`Poste ${p.num}`, `#/l/${p.lev}`)
-  tela.innerHTML = `<div class="linha">${EN(utmDe(p, lev.fuso))}<span class="dica ${nivel(p.acc)}">±${Math.ceil(p.acc)} m</span></div>
+  tela.innerHTML = `<div class="linha">${EN(utmDe(p, lev.fuso))}${selo(p)}</div>
     ${p.desvio ? `<p class="dica">Marcado de longe: ${String(p.desvio.dist).replace('.', ',')} m, rumo ${p.desvio.rumo} graus.</p>` : ''}
-    <div class="dois" style="margin-top:10px"><a class="botao" href="#/m/${p.lev}/${id}">Medir de novo</a><a class="botao" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${p.lat.toFixed(7)},${p.lon.toFixed(7)}">Ver no mapa</a></div>
+    <div class="dois" style="margin-top:10px"><a class="botao" href="#/m/${p.lev}/${id}">Medir de novo</a><a class="botao" href="#/c/${p.lev}/${id}">Ver no mapa</a></div>
     ${ant ? `<button id="copiar" class="larga" style="margin-top:10px">Copiar ficha do ${esc(ant.num)}</button>` : ''}
     <form id="f" autocomplete="off">
     <label for="num">Número</label><input id="num" name="num" value="${esc(p.num)}" maxlength="6">
@@ -420,7 +539,8 @@ async function telaFicha(vale, id) {
     ${campo('Quantos ramais de ligação?', `<div class="dois">${qtd('ramal_mono', p.ramal_mono, 'Monofásicos')}${qtd('ramal_tri', p.ramal_tri, 'Trifásicos')}</div>`)}
     <div class="dois"><div><label for="de">Rede vem do</label><select id="de" name="de">${opt([['', 'Nenhum'], ...perto.map((x) => [x.p.id, `${x.p.num} (${x.m.toFixed(0)} m)`])], p.de)}</select></div>
     <div><label for="vao">Vão na trena (m)</label><input id="vao" name="vao" inputmode="decimal" value="${esc(p.vao)}" maxlength="7"></div></div>
-    ${outros.length ? `<a class="botao larga" style="margin-top:10px" href="#/c/${p.lev}/${id}">Escolher de onde vem no croqui</a>` : ''}
+    ${outros.length ? `<a class="botao larga" style="margin-top:10px" href="#/v/${p.lev}/${id}">Escolher de onde vem no desenho</a>` : ''}
+    <p class="dica medio" id="sug" style="margin-top:8px">O poste de onde vem é sugestão do app. Escolha na lista ou confirme no desenho.</p>
     <div class="dois"><div id="cx-cmt"><label for="caboMT">Cabo de MT</label><input id="caboMT" name="caboMT" list="lmt" value="${esc(p.caboMT)}" maxlength="14" placeholder="P3AN004" autocapitalize="characters"></div><div id="cx-cbt"><label for="caboBT">Cabo de BT</label><input id="caboBT" name="caboBT" list="lbt" value="${esc(p.caboBT)}" maxlength="14" placeholder="AM035T" autocapitalize="characters"></div></div>
     <datalist id="lmt">${CABO_MT.map((x) => `<option value="${x}">`).join('')}</datalist><datalist id="lbt">${CABO_BT.map((x) => `<option value="${x}">`).join('')}</datalist>
     <p class="dica" id="confere" style="margin-top:8px"></p>
@@ -433,6 +553,7 @@ async function telaFicha(vale, id) {
   const f = $('#f')
   const arrumar = () => {
     $('#cx-mt').hidden = !temMT(p); $('#cx-bt').hidden = !temBT(p); $('#cx-cmt').hidden = !temMT(p); $('#cx-cbt').hidden = !temBT(p); $('#cx-tr').hidden = p.trafo !== 'sim'; $('#cx-sit-ater').hidden = !p.ater; $('#cx-sit-estai').hidden = !p.estai; $('#cx-sit-chaves').hidden = !['cf', 'cs', 'pr'].some((k) => Number(p[k]) > 0)
+    $('#sug').hidden = !(p.de && p.deOk === false)
     const c = f._cruz.value; $('#bif').hidden = !'NMB'.includes(c)
     tela.querySelectorAll('[data-mt]').forEach((b) => (b.textContent = c + ('NMB'.includes(c) ? f._fase.value : '') + b.dataset.mt))
     for (const k of ['mt', 'bt']) $(`#esc-${k}`).innerHTML = p[k].map((s, i) => `<button type="button" data-tira="${k}" data-i="${i}" aria-label="Tirar ${esc(nomeItem(s))}">${esc(nomeItem(s))} ✕</button>`).join('')
@@ -447,6 +568,7 @@ async function telaFicha(vale, id) {
     if (name && !name.startsWith('_')) {
       if (name === 'num') { const n = value.trim().toUpperCase(); if (!n) return; p.num = n; $('h1', topo).textContent = `Poste ${n}` }
       else if (name.startsWith('sit_')) p.sit = { ...p.sit, [name.slice(4)]: value }
+      else if (name === 'de') { if (p.vao && value !== (p.de ?? '')) avisar('A medida da trena era do outro vão e foi apagada. Meça de novo.'); Object.assign(p, ligar(p, value)); $('#vao').value = p.vao }
       else p[name] = type === 'checkbox' ? checked : value
       if (name === 'trafoTipo') { if (!KVA[value].includes(p.kva)) p.kva = ''; $('#kva').innerHTML = kvas() }
       guardar()
@@ -474,7 +596,7 @@ async function telaFicha(vale, id) {
   const verFotos = ligarFotos(vale, lev, id, p)
   $('#del').onclick = async () => {
     if (!confirm(`Apagar o poste ${p.num} e as fotos dele? Não dá para desfazer.`)) return
-    for (const x of outros.filter((x) => x.de === id)) await gravar('pontos', { ...x, de: p.de ?? '', vao: '', mexido: Date.now() })
+    for (const x of outros.filter((x) => x.de === id)) await gravar('pontos', { ...x, de: p.de ?? '', deOk: false, vao: '', mexido: Date.now() })
     await apagarPonto(id); await mudarLev(p.lev, { mexido: Date.now() }); ir(`#/l/${p.lev}`, true)
   }
   arrumar(); await verFotos()
