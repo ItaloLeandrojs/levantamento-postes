@@ -1,4 +1,4 @@
-import { vaos, redeDoVao, margens, largDe } from './core.js'
+import { vaos, redeDoVao, margens, largDe, noMesmoLugar } from './core.js'
 import { camada3D } from './rede3d.js'
 // Mapa que gira e inclina (MapLibre, guardado no app). O satélite é só o fundo: sem internet, a rede aparece no branco.
 
@@ -51,7 +51,7 @@ function camadas(ps, fuso, marcado) {
   return {
     rede: juntar(V.map((v) => ({ type: 'Feature', properties: { mt: redeDoVao(v).mt, sug: v.ate.deOk === false }, geometry: { type: 'LineString', coordinates: [[v.de.lon, v.de.lat], [v.ate.lon, v.ate.lat]] } }))),
     vaos: juntar(V.map((v) => ponto({ lat: (v.de.lat + v.ate.lat) / 2, lon: (v.de.lon + v.ate.lon) / 2 }, { k: v.ate.id, img: `v|${v.trena ? `${String(v.trena).replace('.', ',')} m` : `~${v.gps.toFixed(0)} m`}` }))),
-    postes: juntar(ps.map((p) => ponto(p, { k: p.id, img: `n|${p.num}`, falta: p.conf === 'nao', novo: p.situacao === 'novo', sel: p.id === marcado }))),
+    postes: juntar(ps.map((p) => ponto(p, { k: p.id, img: `n|${p.num}`, i: noMesmoLugar(ps, p).indexOf(p), falta: p.conf === 'nao', novo: p.situacao === 'novo', sel: p.id === marcado }))),
   }
 }
 
@@ -94,10 +94,10 @@ export async function criarMapa(div, { pontos, fuso, aoTocar, aoSatelite }) {
         { id: 'halo', type: 'line', source: 'rede', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#fff', 'line-width': 7 } },
         { id: 'rede', type: 'line', source: 'rede', filter: ['!', ['get', 'sug']], layout: { 'line-cap': 'round' }, paint: { 'line-color': cor, 'line-width': 3.5 } },
         { id: 'sugerida', type: 'line', source: 'rede', filter: ['get', 'sug'], paint: { 'line-color': cor, 'line-width': 3.5, 'line-dasharray': [2, 1.6] } },
-        { id: 'postes', type: 'circle', source: 'postes', paint: { 'circle-radius': RAIO, 'circle-color': ['case', ['get', 'sel'], laranja, ['get', 'falta'], '#ffd21f', ['get', 'novo'], '#fff', '#17181a'], 'circle-stroke-width': 2.5, 'circle-stroke-color': ['case', ['any', ['get', 'sel'], ['get', 'falta']], '#17181a', ['get', 'novo'], '#17181a', '#fff'] } },
+        { id: 'postes', type: 'circle', source: 'postes', layout: { 'circle-sort-key': ['case', ['get', 'sel'], 2, ['get', 'falta'], 1, 0] }, paint: { 'circle-radius': RAIO, 'circle-color': ['case', ['get', 'sel'], laranja, ['get', 'falta'], '#ffd21f', ['get', 'novo'], '#fff', '#17181a'], 'circle-stroke-width': 2.5, 'circle-stroke-color': ['case', ['any', ['get', 'sel'], ['get', 'falta']], '#17181a', ['get', 'novo'], '#17181a', '#fff'] } },
         { id: 'vertices', type: 'circle', source: 'vertices', paint: { 'circle-radius': 6.5, 'circle-color': '#fff', 'circle-stroke-width': 3, 'circle-stroke-color': laranja } },
         { id: 'vaos', type: 'symbol', source: 'vaos', layout: { 'icon-image': ['get', 'img'], 'icon-padding': 0, 'icon-offset': [0, 13] }, paint: visivel },
-        { id: 'nomes', type: 'symbol', source: 'postes', layout: { 'icon-image': ['get', 'img'], 'icon-anchor': 'left', 'icon-offset': [9, -13], 'icon-padding': 0, 'icon-allow-overlap': true }, paint: visivel },
+        { id: 'nomes', type: 'symbol', source: 'postes', layout: { 'icon-image': ['get', 'img'], 'icon-anchor': 'left', 'icon-offset': ['step', ['get', 'i'], ['literal', [9, -13]], 1, ['literal', [9, -34]], 2, ['literal', [9, -55]]], 'icon-padding': 0, 'icon-allow-overlap': true }, paint: visivel },
       ],
     },
   })
@@ -138,7 +138,7 @@ export async function criarMapa(div, { pontos, fuso, aoTocar, aoSatelite }) {
     dados(novos, id) { ps = novos; marcado = id; pintar() },
     // estradas e cercas; vertices = pontos à mostra da linha que está sendo desenhada ou mexida
     tracos(lista, id, vertices) { ts = lista; vert = vertices ?? null; mapa.getSource('tracos').setData(desenharTracos(ts, id)); mapa.getSource('vertices').setData(juntar((vert ?? []).map(([lon, lat]) => ponto({ lon, lat }, {})))) },
-    // desenhando, dois toques rápidos são dois pontos, não zoom
+    // desenhando, ou com dois postes no mesmo lugar, dois toques rápidos são dois toques, não zoom
     desenho(liga) { mapa.doubleClickZoom[liga ? 'disable' : 'enable']() },
     ir({ lat, lon }) { mapa.easeTo({ center: [lon, lat], zoom: Math.max(mapa.getZoom(), 18), duration: 400 }) },
     verTudo() { mapa.fitBounds(caixa(), { ...folga, duration: 500 }) },
