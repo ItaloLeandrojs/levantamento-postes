@@ -34,7 +34,16 @@ export function lerKml(texto, arquivo = '') {
     p.situacao = norma(D.get('situacao')).toLowerCase(); if (!Object.hasOwn(PREFIXO, p.situacao)) erros.push(`${quem}: ${D.get('situacao') ? `situação "${D.get('situacao').slice(0, 20)}" não existe` : 'falta a situação'}`)
     for (const [k, l] of Object.entries(OPCOES)) if (D.get(k)) { const v = l.find((x) => norma(x) === norma(D.get(k))); if (v) p[k] = v; else avisos.push(`${quem}: ${k} "${D.get(k).slice(0, 20)}"`) }
     for (const [k, n] of Object.entries(TEXTOS)) if (D.get(k)) { if (D.get(k).length <= n) p[k] = k === 'poste' ? D.get(k) : D.get(k).toUpperCase(); else avisos.push(`${quem}: ${k} "${D.get(k).slice(0, 20)}"`) }
-    for (const k of ['mt', 'bt']) p[k] = (D.get(k) ?? '').split(';').map((x) => x.trim().toUpperCase().replace(/\s+/g, '')).filter(Boolean).map((x) => x.slice(0, 20)).slice(0, 30)
+    // estrutura pode ter situação própria, como a ficha grava: novo:MB3.1 em poste existente
+    for (const k of ['mt', 'bt']) {
+      p[k] = (D.get(k) ?? '').split(';').map((x) => x.replace(/\s+/g, '')).filter(Boolean).flatMap((x) => {
+        const i = x.indexOf(':'), sit = x.slice(0, Math.max(i, 0)).toLowerCase(), cod = x.slice(i + 1).toUpperCase().slice(0, 20)
+        if (i < 0) return [cod]
+        if (cod && Object.hasOwn(PREFIXO, sit)) return [`${sit}:${cod}`]
+        avisos.push(`${quem}: ${k} "${x.slice(0, 20)}"`); return []
+      }).slice(0, 30)
+      const r = k.toUpperCase(); if (p[k].length && !(p.rede ?? '').split('+').includes(r)) avisos.push(`${quem}: tem estrutura de ${r} (${p[k].slice(0, 4).join(', ')}), mas ${p.rede ? `a rede é só ${p.rede}` : 'falta dizer a rede'}. Assim ela não sai no desenho`)
+    }
     return { p, quem, de: (D.get('vem_de') ?? '').toUpperCase() }
   })
   for (const { p, quem, de } of lidos) if (de) { const o = por.get(de); if (!o) erros.push(`${quem}: vem do ${de.slice(0, 12)}, que não está no projeto`); else if (o === p) erros.push(`${quem}: vem dele mesmo`); else p.de = o.id }
