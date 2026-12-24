@@ -3,7 +3,7 @@ import { vaos, redeDoVao, alturaPoste, deslocar } from './core.js'
 
 // Para trocar a fonte do satélite, mude só aqui. blankTile=false: onde não há foto vem erro em vez de um quadro cinza.
 const SATELITE = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}?blankTile=false`
-export const CREDITO = 'Satélite: Esri, Vantor, Earthstar Geographics e GIS User Community. Mapa: MapLibre.', ZOOM_FOTO = 18
+export const CREDITO = 'Satélite: Esri, Vantor, Earthstar Geographics e GIS User Community. Mapa: MapLibre.', FOTO = { type: 'raster', tiles: ['sat://{z}/{x}/{y}'], tileSize: 256, maxzoom: 18 }
 
 // O erro de "não há foto neste zoom" chega ao navegador igual ao de "sem internet". Por isso o app mesmo tenta os zooms
 // anteriores e recorta o pedaço certo; só quando nenhum responde é que falta internet.
@@ -65,7 +65,7 @@ export async function criarMapa(div, { pontos, fuso, aoTocar, aoSatelite }) {
     locale: { 'Map.Title': 'Mapa dos postes', 'Marker.Title': 'Marca no mapa' },
     style: {
       version: 8,
-      sources: { sat: { type: 'raster', tiles: ['sat://{z}/{x}/{y}'], tileSize: 256, maxzoom: ZOOM_FOTO }, rede: geo(d0.rede), vaos: geo(d0.vaos), postes: geo(d0.postes), torres: geo(d0.torres) },
+      sources: { sat: FOTO, rede: geo(d0.rede), vaos: geo(d0.vaos), postes: geo(d0.postes), torres: geo(d0.torres) },
       layers: [
         { id: 'fundo', type: 'background', paint: { 'background-color': '#fff' } },
         { id: 'sat', type: 'raster', source: 'sat' },
@@ -88,7 +88,9 @@ export async function criarMapa(div, { pontos, fuso, aoTocar, aoSatelite }) {
     const perto = ps.map((p) => { const q = mapa.project([p.lon, p.lat]); return { id: p.id, d: Math.hypot(q.x - e.point.x, q.y - e.point.y) } }).sort((a, b) => a.d - b.d)[0]
     aoTocar(perto?.d <= 30 ? perto.id : null)
   })
-  const voltou = () => mapa.getSource('sat')?.setTiles(['sat://{z}/{x}/{y}']); addEventListener('online', voltou)
+  // a internet voltou: refaz a camada. Só recarregar os quadros que falharam quebra o MapLibre 5.24.
+  const voltou = () => { if (!mapa.getSource('sat')) return; mapa.removeLayer('sat'); mapa.removeSource('sat'); mapa.addSource('sat', FOTO); mapa.addLayer({ id: 'sat', type: 'raster', source: 'sat' }, 'halo') }
+  addEventListener('online', voltou)
   const pintar = () => { const d = camadas(ps, fuso, marcado); for (const k in d) mapa.getSource(k)?.setData(d[k]) }
   const marca = (classe, extra) => { const el = document.createElement('div'); el.className = classe; return new gl.Marker({ element: el, ...extra }) }
   await new Promise((ok) => (mapa.isStyleLoaded() ? ok() : mapa.once('style.load', ok)))
