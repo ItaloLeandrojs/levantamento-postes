@@ -121,6 +121,10 @@ export function cabosDoVao(v) {
 }
 
 // vãos: liga cada ponto ao ponto de onde a rede vem
+// troca de poste: o novo e o que sai ficam a menos de 1 m um do outro. O que sai vem por último.
+export const noMesmoLugar = (ps, p) => ps.filter((q) => Math.hypot(q.lat - p.lat, (q.lon - p.lon) * Math.cos((p.lat * Math.PI) / 180)) * 111320 < 1).sort((a, b) => (a.situacao === 'retirar') - (b.situacao === 'retirar'))
+// tocar de novo no mesmo lugar passa para o outro poste
+export const proximoDe = (grupo, atual) => grupo[(grupo.findIndex((q) => q.id === atual) + 1) % grupo.length]
 export function vaos(pontos, fuso) {
   const por = new Map(pontos.map((p) => [p.id, p]))
   return pontos.filter((p) => p.de && por.has(p.de) && p.de !== p.id).map((p) => {
